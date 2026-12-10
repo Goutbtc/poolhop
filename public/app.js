@@ -1362,6 +1362,13 @@ function setModalStatus(message) {
 function paintCardModal() {
   const root = cardModalRoot();
   if (!cardModal) { root.innerHTML = ""; return; }
+  // Repainting replaces the focused button; remember which modal
+  // control had focus so keyboard users are not dropped to <body>
+  // (which would also break Esc, whose listener lives in the modal).
+  const active = document.activeElement;
+  const focusKey = root.contains(active)
+    ? [...active.attributes].map((a) => a.name).find((n) => n.startsWith("data-card-modal"))
+    : null;
   const m = cardModal;
   const ready = m.status === "ready";
   const failed = m.status === "error";
@@ -1399,6 +1406,7 @@ function paintCardModal() {
   root.querySelector("[data-card-modal-retry]")?.addEventListener("click", () => { void makeModalPng(); });
   root.querySelector("[data-card-modal-share]")?.addEventListener("click", () => { void shareFromModal(); });
   root.querySelector(".card-modal").addEventListener("keydown", onModalKeydown);
+  if (focusKey) root.querySelector(`[${focusKey}]:not([disabled])`)?.focus({ preventScroll: true });
 }
 
 function onModalKeydown(e) {

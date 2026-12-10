@@ -78,6 +78,16 @@ test("modal has download, share, close, esc, backdrop and focus handling", () =>
   assert.match(styles, /@media \(max-width: 760px\)[\s\S]*\.card-modal \{/);
 });
 
+test("modal is a small floating panel, never full-screen", () => {
+  // Desktop caps at 600px with viewport margins; mobile keeps 92vw + padding.
+  assert.match(styles, /\.card-modal \{\n  \/\* Small floating panel[^\n]*\n  width: min\(600px, 92vw\);/);
+  assert.match(styles, /max-height: calc\(100dvh - 40px\)/);
+  assert.match(styles, /border-radius: 20px/);
+  assert.doesNotMatch(styles, /880px|94dvh|align-items: flex-end; padding: 0/);
+  // Image shrinks on short viewports so title/buttons/status stay visible.
+  assert.match(styles, /width: min\(100%, calc\(\(100dvh - 300px\) \* 1\.904\)\)/);
+});
+
 test("share uses files where supported, then link, then copy", () => {
   assert.match(appJs, /navigator\.canShare/);
   assert.match(appJs, /navigator\.share\(\{ files: \[file\]/);
@@ -96,4 +106,21 @@ test("png failure offers retry and svg fallback; rapid open/close guarded", () =
 
 test("server whitelists the modal helper exactly", () => {
   assert.match(serverJs, /"\/lib\/cardmodal\.mjs"/);
+});
+
+test("modal repaint preserves keyboard focus inside the modal", () => {
+  // PNG-render repaints replace the focused button; focus must be
+  // restored or Esc (listener inside the modal) stops working.
+  assert.match(appJs, /const focusKey = root\.contains\(active\)/);
+  assert.match(appJs, /root\.querySelector\(`\[\$\{focusKey\}\]:not\(\[disabled\]\)`\)\?\.focus/);
+});
+
+test("quick scan reports off when no capture scheduler runs", () => {
+  assert.match(serverJs, /const schedulerActive = captureIntervalMinutes > 0 && client\.connected/);
+  assert.match(serverJs, /state: !liveEnabled \|\| !schedulerActive \? "off"/);
+});
+
+test("server is read-only: non-GET/HEAD methods get 405", () => {
+  assert.match(serverJs, /req\.method !== "GET" && req\.method !== "HEAD"/);
+  assert.match(serverJs, /405, \{ ok: false, status: "method-not-allowed" \}/);
 });

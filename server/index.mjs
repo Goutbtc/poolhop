@@ -51,6 +51,11 @@ const client = new CoinGeckoClient();
 // Option B live updates (fast scans + SSE), flag-gated. Captures use a
 // no-cache client so a scan never diffs against a cached response.
 const liveEnabled = liveUpdatesEnabled();
+const captureIntervalMinutes = Number(process.env.POOLHOP_CAPTURE_INTERVAL_MINUTES ?? 0);
+// Quick scans only exist when the capture scheduler actually runs
+// (interval set + key present). Judge clones and keyless runs must
+// report the scan as off, never "scanning soon".
+const schedulerActive = captureIntervalMinutes > 0 && client.connected;
 const captureClient = new CoinGeckoClient({ cacheMs: 0 });
 const fastScanDir = resolveFastScanDir(snapshotDir);
 const sseHub = new SseHub();
@@ -76,13 +81,13 @@ function liveStatus() {
     enabled: liveEnabled,
     sseEnabled: liveEnabled,
     fastScan: {
-      enabled: liveEnabled && effective > 0,
+      enabled: liveEnabled && schedulerActive && effective > 0,
       configuredMinutes: configured,
       effectiveMinutes: effective,
       lastScanAt: fastState.lastScanAt,
-      nextScanAt: effective > 0 && lastFastMs
+      nextScanAt: schedulerActive && effective > 0 && lastFastMs
         ? new Date(lastFastMs + effective * 60_000).toISOString() : null,
-      state: !liveEnabled ? "off" : guard.mode === "off" ? "paused-credit-guardrail"
+      state: !liveEnabled || !schedulerActive ? "off" : guard.mode === "off" ? "paused-credit-guardrail"
         : guard.mode === "slow" ? "slowed-credit-guardrail" : "scanning",
     },
     credits: {
@@ -148,6 +153,10 @@ const PROXY_ROUTES = [
 ];
 
 const server = createServer(async (req, res) => {
+  // Read-only tool: nothing here accepts writes.
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return json(res, 405, { ok: false, status: "method-not-allowed" });
+  }
   const url = new URL(req.url, `http://localhost:${port}`);
 
   // Healthcheck for the host (Railway healthcheckPath). No secrets, no
@@ -395,7 +404,7 @@ function startSnapshotWatcher() {
 // fast scan and a full capture never overlap; full wins the tick.
 // Either landing broadcasts an SSE update to connected browsers.
 function startCaptureScheduler() {
-  const intervalMinutes = Number(process.env.POOLHOP_CAPTURE_INTERVAL_MINUTES ?? 0);
+  const intervalMinutes = captureIntervalMinutes;
   if (!intervalMinutes || intervalMinutes <= 0) return;
   if (!client.connected) {
     console.warn("Capture schedule set but no CoinGecko key configured; captures will not run.");

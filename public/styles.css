@@ -989,63 +989,67 @@ body.card-modal-open { overflow: hidden; }
 .card-modal-backdrop {
   position: fixed; inset: 0; z-index: 80;
   display: flex; align-items: center; justify-content: center;
-  padding: clamp(12px, 3vw, 32px);
-  background: rgba(3, 6, 10, .72);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  padding: 20px;
+  background: rgba(3, 6, 10, .66);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   animation: card-modal-fade .18s ease;
 }
 @keyframes card-modal-fade { from { opacity: 0; } to { opacity: 1; } }
 .card-modal {
-  width: min(880px, 100%);
-  max-height: calc(100dvh - 24px);
+  /* Small floating panel: page frames it on every side, never full-screen. */
+  width: min(600px, 92vw);
+  max-height: calc(100dvh - 40px);
   overflow-y: auto;
   border: 1px solid var(--line-2);
-  border-radius: 16px;
+  border-radius: 20px;
   background:
-    radial-gradient(560px 260px at 12% -10%, rgba(45,212,191,.16), transparent 60%),
-    radial-gradient(520px 260px at 92% -12%, rgba(139,124,246,.14), transparent 62%),
+    radial-gradient(420px 200px at 12% -10%, rgba(45,212,191,.16), transparent 60%),
+    radial-gradient(400px 200px at 92% -12%, rgba(139,124,246,.14), transparent 62%),
     var(--panel-2);
-  box-shadow: 0 24px 70px rgba(0,0,0,.6), 0 0 0 1px rgba(94,234,212,.08), 0 0 44px rgba(45,212,191,.12);
-  padding: 18px clamp(16px, 3vw, 26px) 20px;
+  box-shadow: 0 32px 80px rgba(0,0,0,.65), 0 8px 28px rgba(0,0,0,.5), 0 0 0 1px rgba(94,234,212,.1), 0 0 44px rgba(45,212,191,.14);
+  padding: 14px 16px 16px;
   animation: card-modal-pop .2s ease;
 }
-@keyframes card-modal-pop { from { opacity: 0; transform: translateY(10px) scale(.99); } to { opacity: 1; transform: none; } }
+@keyframes card-modal-pop { from { opacity: 0; transform: translateY(14px) scale(.97); } to { opacity: 1; transform: none; } }
 .card-modal-head {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
 }
 .card-modal-head .eyebrow { margin: 2px 0 0; }
 .card-modal-close {
-  flex: none; width: 38px; height: 38px; border-radius: 999px;
+  flex: none; width: 34px; height: 34px; border-radius: 999px;
   border: 1px solid var(--line-2); background: rgba(45,212,191,.06);
   color: var(--ink); font-size: 15px; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
 }
 .card-modal-close:hover { border-color: var(--accent); color: var(--accent); }
 .card-modal-title {
-  margin: 6px 0 14px; font-size: clamp(20px, 3.4vw, 28px); line-height: 1.15;
+  margin: 4px 0 10px; font-size: clamp(18px, 3vw, 22px); line-height: 1.15;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .card-modal-stage { position: relative; }
 .card-modal-img {
-  display: block; width: 100%; height: auto; aspect-ratio: 1200 / 630;
+  /* Shrink with short viewports too, so title/buttons/status stay visible. */
+  display: block; margin: 0 auto; height: auto; aspect-ratio: 1200 / 630;
+  width: min(100%, calc((100dvh - 300px) * 1.904));
+  min-width: min(100%, 260px);
   border-radius: 12px; border: 1px solid var(--line);
-  box-shadow: 0 16px 44px rgba(0,0,0,.5);
+  box-shadow: 0 14px 36px rgba(0,0,0,.5);
   background: #07090c;
 }
 .card-modal-loading, .card-modal-error {
-  margin: 12px 0 0; font-family: var(--mono); font-size: 12.5px; color: var(--muted);
+  margin: 10px 0 0; font-family: var(--mono); font-size: 12.5px; color: var(--muted);
 }
 .card-modal-error { color: #fca5a5; }
 .card-modal-status {
-  min-height: 20px; margin: 12px 0 0;
+  min-height: 18px; margin: 8px 0 0;
   font-family: var(--mono); font-size: 12.5px; color: var(--accent);
 }
 .card-modal-actions {
-  display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px;
+  display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;
 }
 .card-modal-btn {
-  margin-top: 0; min-height: 44px; padding: 10px 18px;
+  margin-top: 0; min-height: 42px; padding: 9px 16px;
   display: inline-flex; align-items: center; gap: 8px;
   font-size: 13px;
 }
@@ -1056,14 +1060,15 @@ body.card-modal-open { overflow: hidden; }
 }
 .card-modal-btn-primary:hover { color: #04211d; filter: brightness(1.06); }
 @media (max-width: 760px) {
-  .card-modal-backdrop { align-items: flex-end; padding: 0; }
+  /* Still a floating panel on mobile: margins all round, not a sheet. */
+  .card-modal-backdrop { align-items: center; padding: 14px; }
   .card-modal {
-    width: 100%; max-height: 94dvh;
-    border-radius: 18px 18px 0 0; border-bottom: 0;
-    padding: 16px 14px calc(18px + env(safe-area-inset-bottom, 0px));
+    width: min(92vw, 600px); max-height: calc(100dvh - 28px);
+    border-radius: 20px;
+    padding: 12px 12px 14px;
   }
   .card-modal-actions { display: grid; grid-template-columns: 1fr 1fr; }
-  .card-modal-btn { justify-content: center; min-height: 48px; }
+  .card-modal-btn { justify-content: center; min-height: 44px; }
   .card-modal-btn-primary { grid-column: 1 / -1; }
 }
 @media (prefers-reduced-motion: reduce) {
