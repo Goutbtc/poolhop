@@ -4,11 +4,12 @@
 
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CoinGeckoClient, ENDPOINTS } from "../src/lib/coingecko.mjs";
-import { readLatestSnapshot, readAllSnapshots } from "../src/lib/snapshot.mjs";
+import { readLatestSnapshot, readAllSnapshots, listSnapshots } from "../src/lib/snapshot.mjs";
 import { detectMigrations } from "../src/lib/detector.mjs";
 import { aggregateBoards } from "../src/lib/aggregates.mjs";
 import { computeInsights } from "../src/lib/insights.mjs";
@@ -41,6 +42,31 @@ const port = Number(process.env.PORT ?? 4173);
 const host = process.env.HOST ?? "0.0.0.0";
 const client = new CoinGeckoClient();
 
+// Snapshot cache keyed by file list + mtimes. Without it every 60s poll
+// re-read and re-parsed every capture (~200KB each, ~480 by freeze =
+// ~96MB of JSON per poll per visitor).
+let snapshotCache = { signature: null, snapshots: [] };
+async function loadSnapshots() {
+  const names = await listSnapshots(snapshotDir).catch(() => []);
+  const parts = [];
+  for (const name of names) {
+    const s = await stat(path.join(snapshotDir, name)).catch(() => null);
+    parts.push(`${name}:${s?.mtimeMs ?? 0}:${s?.size ?? 0}`);
+  }
+  const signature = parts.join("|");
+  if (signature !== snapshotCache.signature) {
+    snapshotCache = { signature, snapshots: await readAllSnapshots(snapshotDir).catch(() => []) };
+  }
+  return snapshotCache.snapshots;
+}
+function eventsFrom(snapshots) {
+  const events = [];
+  for (let i = 1; i < snapshots.length; i++) events.push(...detectMigrations(snapshots[i - 1], snapshots[i]));
+  if (snapshots.length === 1) events.push(...detectMigrations(null, snapshots[0]));
+  events.sort((a, b) => Date.parse(b.detectedAt) - Date.parse(a.detectedAt));
+  return events;
+}
+
 const MIME = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png" };
 
 function json(res, code, body) {
@@ -66,7 +92,7 @@ const server = createServer(async (req, res) => {
   // Healthcheck for the host (Railway healthcheckPath). No secrets, no
   // market data: just liveness plus how many snapshots are on disk.
   if (url.pathname === "/healthz") {
-    const snapshots = await readAllSnapshots(snapshotDir).catch(() => []);
+    const snapshots = await loadSnapshots();
     const latest = snapshots[snapshots.length - 1] ?? null;
     return json(res, 200, {
       ok: true,
@@ -89,13 +115,8 @@ const server = createServer(async (req, res) => {
   // Snapshot-derived views. These read only local, timestamped captures —
   // with no captures yet they report waiting, never sample data.
   if (url.pathname === "/api/feed" || url.pathname === "/api/boards") {
-    const snapshots = await readAllSnapshots(snapshotDir).catch(() => []);
-    const events = [];
-    for (let i = 1; i < snapshots.length; i++) {
-      events.push(...detectMigrations(snapshots[i - 1], snapshots[i]));
-    }
-    if (snapshots.length === 1) events.push(...detectMigrations(null, snapshots[0]));
-    events.sort((a, b) => Date.parse(b.detectedAt) - Date.parse(a.detectedAt));
+    const snapshots = await loadSnapshots();
+    const events = eventsFrom(snapshots);
     const latest = snapshots[snapshots.length - 1] ?? null;
     if (url.pathname === "/api/feed") {
       return json(res, 200, {
@@ -194,12 +215,8 @@ const server = createServer(async (req, res) => {
   // OG image: dated recap card as SVG from real snapshots. 404 until the
   // first capture exists — never a placeholder card.
   if (url.pathname === "/og.svg") {
-    const snapshots = await readAllSnapshots(snapshotDir).catch(() => []);
-    const events = [];
-    for (let i = 1; i < snapshots.length; i++) {
-      events.push(...detectMigrations(snapshots[i - 1], snapshots[i]));
-    }
-    if (snapshots.length === 1) events.push(...detectMigrations(null, snapshots[0]));
+    const snapshots = await loadSnapshots();
+    const events = eventsFrom(snapshots);
     try {
       const svg = recapShareCardSvg(computeInsights(snapshots, events).digest, events);
       res.writeHead(200, { "content-type": "image/svg+xml" });
@@ -207,6 +224,14 @@ const server = createServer(async (req, res) => {
     } catch {
       return json(res, 404, { ok: false, status: "waiting-for-live-data" });
     }
+  }
+
+  if (url.pathname.startsWith("/api/trail/")) {
+    return json(res, 400, {
+      ok: false, status: "bad-address",
+      error: "That does not look like a Solana token address (32-44 base58 characters). Check it and try again.",
+      attribution: "Data: CoinGecko API",
+    });
   }
 
   if (url.pathname.startsWith("/api/")) {
@@ -229,14 +254,20 @@ const server = createServer(async (req, res) => {
     return res.end(body);
   }
 
-  const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-  if (file.includes("..")) return json(res, 400, { error: "bad path" });
+  let decoded;
+  try { decoded = decodeURIComponent(url.pathname); } catch { return json(res, 400, { error: "bad path" }); }
+  const file = decoded === "/" ? "index.html" : decoded.slice(1);
+  const resolved = path.resolve(publicDir, file);
+  if (!resolved.startsWith(path.resolve(publicDir) + path.sep)) {
+    return json(res, 400, { error: "bad path" });
+  }
   try {
-    const body = await readFile(path.join(publicDir, file));
+    const body = await readFile(resolved);
     res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream" });
     res.end(body);
   } catch {
-    // SPA fallback
+    if (path.extname(file) || file.startsWith(".")) return json(res, 404, { error: "not found" });
+    // SPA fallback for extensionless routes only
     const body = await readFile(path.join(publicDir, "index.html"));
     res.writeHead(200, { "content-type": "text/html" });
     res.end(body);
@@ -264,8 +295,10 @@ function startCaptureScheduler() {
     return;
   }
   let running = false;
+  let failures = 0;
+  let nextAttemptAt = 0;
   const tick = async () => {
-    if (running) return;
+    if (running || Date.now() < nextAttemptAt) return;
     running = true;
     try {
       const latest = await readLatestSnapshot(snapshotDir).catch(() => null);
@@ -275,12 +308,16 @@ function startCaptureScheduler() {
           pages: Number(process.env.POOLHOP_CAPTURE_PAGES ?? 5),
           liqPools: Number(process.env.POOLHOP_CAPTURE_LIQ_POOLS ?? 12),
         });
+        failures = 0;
         console.log(`Snapshot captured: ${snapshot.pools.length} pools at ${snapshot.capturedAt}`);
       }
     } catch (err) {
-      // A failed capture must never take the site down. The feed keeps
-      // serving the last real snapshot with its as-of time.
-      console.error(`Snapshot capture failed: ${err.message}`);
+      // A failed capture must never take the site down. Back off doubling
+      // (5m, 10m, 20m... cap 60m) so a 429/outage is not hammered every tick.
+      failures += 1;
+      const backoffMs = Math.min(60, 5 * 2 ** (failures - 1)) * 60_000;
+      nextAttemptAt = Date.now() + backoffMs;
+      console.error(`Snapshot capture failed: ${err.message} (retry in ${backoffMs / 60000}m)`);
     } finally {
       running = false;
     }

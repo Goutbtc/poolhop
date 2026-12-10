@@ -35,6 +35,7 @@ export function validateSnapshot(s) {
   if (!s.cohort || typeof s.cohort !== "string") errors.push("cohort is required");
   if (s.source !== "coingecko-api") errors.push('source must be "coingecko-api"');
   if (!Array.isArray(s.pools)) errors.push("pools must be an array");
+  else if (!s.pools.length) errors.push("pools must not be empty");
   else {
     s.pools.forEach((p, i) => {
       if (!p.address) errors.push(`pools[${i}].address is required`);
@@ -78,9 +79,15 @@ export async function listSnapshots(dir) {
 
 export async function readLatestSnapshot(dir) {
   const names = await listSnapshots(dir);
-  if (!names.length) return null;
-  const raw = await readFile(path.join(dir, names[names.length - 1]), "utf8");
-  return JSON.parse(raw);
+  // Newest readable, valid snapshot wins; a corrupt newest file must not
+  // hide the last good capture behind it.
+  for (let i = names.length - 1; i >= 0; i--) {
+    try {
+      const parsed = JSON.parse(await readFile(path.join(dir, names[i]), "utf8"));
+      if (validateSnapshot(parsed).ok) return parsed;
+    } catch { /* keep looking */ }
+  }
+  return null;
 }
 
 // All snapshots, oldest first. Unreadable/invalid files are skipped rather

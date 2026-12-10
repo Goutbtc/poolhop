@@ -41,9 +41,10 @@ export function liquidityDigest(snapshots, events = []) {
   const dexes = new Set(pools.map((p) => p.dex));
   const tokens = new Set(pools.map((p) => p.tokenAddress));
   const capturedMs = Date.parse(current.capturedAt);
-  const newPools24h = pools.filter(
-    (p) => p.createdAt && capturedMs - Date.parse(p.createdAt) <= 24 * 3600e3
-  ).length;
+  const newPools24h = pools.filter((p) => {
+    const age = capturedMs - Date.parse(p.createdAt ?? "");
+    return Number.isFinite(age) && age >= 0 && age <= 24 * 3600e3;
+  }).length;
   const zombie = zombieLiquidity(sorted);
   const byKind = {};
   for (const ev of events ?? []) byKind[ev.kind] = (byKind[ev.kind] ?? 0) + 1;
@@ -247,7 +248,13 @@ export function snapshotSeries(snapshots) {
       }
     }
   }
-  return { reserve, zombie, dexShare };
+  // Cap sparkline payload: by freeze there are ~480 snapshots and this
+  // rides every 60s poll. Last 200 points keep the shape, bound the bytes.
+  const cap = (arr) => arr.slice(-200);
+  return {
+    reserve: cap(reserve), zombie: cap(zombie),
+    dexShare: Object.fromEntries(Object.entries(dexShare).map(([k, v]) => [k, cap(v)])),
+  };
 }
 
 // Market board: the tracked pools as a dense ranked table, DexScreener

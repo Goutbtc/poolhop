@@ -27,10 +27,14 @@ export function ohlcvFromApi(body) {
       if (!Array.isArray(row) || row.length < 5) continue;
       const [t, o, h, l, c, v] = row.map(num);
       if (t == null || o == null || h == null || l == null || c == null) continue;
-      candles.push({ t, o, h, l, c, v });
+      if (o < 0 || h < 0 || l < 0 || c < 0 || h < l) continue; // corrupt row
+      candles.push({ t, o, h, l, c, v: v != null && v >= 0 ? v : null });
     }
   }
   candles.sort((a, b) => a.t - b.t);
+  for (let i = candles.length - 1; i > 0; i--) {
+    if (candles[i].t === candles[i - 1].t) candles.splice(i - 1, 1); // keep newest dup
+  }
   const meta = body?.meta ?? {};
   return {
     candles,

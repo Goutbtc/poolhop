@@ -455,13 +455,17 @@ function updateStatusBar() {
   });
   const live = Boolean(status.latestSnapshotAt);
   const lost = pollFailures > 0 && lastPollOkAt != null;
+  // Stale: latest snapshot older than twice the capture interval. Old
+  // data must never keep calling itself LIVE.
+  const stale = live && Date.now() - Date.parse(status.latestSnapshotAt) >
+    2 * captureIntervalMinutes * 60_000;
   setStatus(
     "[data-status-state]",
-    lost ? "CONNECTION LOST · RETRYING" : live ? "LIVE" : "WAITING FOR LIVE DATA"
+    lost ? "CONNECTION LOST · RETRYING" : stale ? "STALE · LAST CAPTURE BELOW" : live ? "LIVE" : "WAITING FOR LIVE DATA"
   );
   const dot = document.querySelector("[data-status-dot]");
-  dot?.classList.toggle("live", live && !lost);
-  dot?.classList.toggle("lost", lost);
+  dot?.classList.toggle("live", live && !lost && !stale);
+  dot?.classList.toggle("lost", lost || stale);
   setStatus("[data-status-asof]", live ? formatAsOfWat(status.latestSnapshotAt) : "—");
   const snapCount = feed?.snapshotCount ?? boards?.snapshotCount;
   setStatus("[data-status-snapshots]", typeof snapCount === "number" ? String(snapCount) : "—");
@@ -477,7 +481,14 @@ function updateStatusBar() {
   tickStatusBar();
 }
 
+let loadInFlight = false;
 async function loadAll({ initial = false } = {}) {
+  if (loadInFlight) return false;
+  loadInFlight = true;
+  try { return await loadAllInner({ initial }); }
+  finally { loadInFlight = false; }
+}
+async function loadAllInner({ initial = false } = {}) {
   const prevAsOf = feed?.asOf ?? boards?.asOf ?? null;
   const prevSnapshots = feed?.snapshotCount ?? boards?.snapshotCount ?? null;
   const [nextStatus, nextFeed, nextBoards] = await Promise.all([
@@ -499,6 +510,9 @@ async function loadAll({ initial = false } = {}) {
   if (nextBoards) boards = nextBoards;
   const diff = diffNewEvents(seenEventKeys, feed?.events ?? []);
   seenEventKeys = diff.seen;
+  if (seenEventKeys.size > 500) {
+    seenEventKeys = new Set([...seenEventKeys].slice(-500));
+  }
   // Highlight stays until a newer batch of events replaces it, so it
   // does not vanish on the next quiet poll before anyone sees it.
   if (initial) freshEventKeys = new Set();
@@ -594,6 +608,16 @@ function eventCard(ev, index) {
       <p class="event-meta">${esc(formatAsOfWat(ev.detectedAt) ?? "")}${evidence ? ` · Evidence: ${evidence}` : ""}</p>
       <button type="button" class="share-btn" data-share-event="${index}">Download share card (PNG)</button>
     </article>`;
+}
+
+function staleBanner() {
+  if (!feed?.asOf) return "";
+  const ageMs = Date.now() - Date.parse(feed.asOf);
+  if (!(ageMs > 2 * captureIntervalMinutes * 60_000)) return "";
+  return `<section class="waiting stale-banner" role="status"><h2>Showing the last capture — it is stale</h2>
+    <p>The latest snapshot is from ${esc(formatAsOfWat(feed.asOf))}. Captures normally land every
+    ${captureIntervalMinutes} minutes, so something upstream is delayed. Figures below are real,
+    but they are as of that time, not now.</p></section>`;
 }
 
 function feedBody() {
@@ -807,6 +831,7 @@ function ohlcvSvg(candles, timeframe) {
   </svg>`;
 }
 
+let lastOhlcvFetch = { key: null, at: 0 };
 async function loadOhlcv(scope, timeframe, { silent = false } = {}) {
   const wrap = scope.querySelector("#chart-wrap");
   const readout = scope.querySelector("#chart-readout");
@@ -822,6 +847,14 @@ async function loadOhlcv(scope, timeframe, { silent = false } = {}) {
     btn.setAttribute("aria-pressed", String(active));
   });
   if (!keepCandles.length) readout.textContent = "Loading candles…";
+  const fetchKey = `${pool}|${timeframe}`;
+  if (silent && keepCandles.length && lastOhlcvFetch.key === fetchKey &&
+      Date.now() - lastOhlcvFetch.at < 55_000) {
+    wrap.innerHTML = ohlcvSvg(keepCandles, timeframe);
+    wireChartHover(scope);
+    return;
+  }
+  lastOhlcvFetch = { key: fetchKey, at: Date.now() };
   try {
     const res = await fetch(`/api/pool/${encodeURIComponent(pool)}/ohlcv?timeframe=${timeframe}&limit=100`);
     const body = await res.json();
@@ -1018,6 +1051,7 @@ const views = {
       ${attribution()}
     </section>
     ${digestStrip()}
+    ${staleBanner()}
     ${feedHighlights()}
     ${marketBoardSection()}
     ${feedBody()}
@@ -1197,13 +1231,23 @@ async function downloadCard(svg, filename) {
     canvas.getContext("2d").drawImage(img, 0, 0, 1200, 630);
     const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!png) throw new Error("canvas PNG unavailable");
-    triggerDownload(URL.createObjectURL(png), filename);
+    const pngUrl = URL.createObjectURL(png);
+    triggerDownload(pngUrl, filename);
+    setTimeout(() => URL.revokeObjectURL(pngUrl), 4000);
   } catch {
     triggerDownload(svgUrl, filename.replace(/\.png$/, ".svg"));
+    setTimeout(() => URL.revokeObjectURL(svgUrl), 4000);
     return;
   }
-  URL.revokeObjectURL(svgUrl);
+  setTimeout(() => URL.revokeObjectURL(svgUrl), 4000);
 }
+
+const csvCell = (c) => {
+  let s = String(c ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // spreadsheet formula guard
+  return `"${s.replaceAll('"', '""')}"`;
+};
+const toCsv = (rows) => rows.map((r) => r.map(csvCell).join(",")).join("\n");
 
 function triggerDownload(url, filename) {
   const a = document.createElement("a");
@@ -1285,7 +1329,7 @@ function render({ preserveScroll = false } = {}) {
         ["zombie_share_of_classified", d.zombieShare ?? "", d.asOf, "CoinGecko API"],
         ["pools_created_last_24h", d.newPools24h, d.asOf, "CoinGecko API"],
       ];
-      const csv = rows.map((r) => r.map((c) => `"${String(c).replaceAll('"', '""')}"`).join(",")).join("\n");
+      const csv = toCsv(rows);
       triggerDownload(URL.createObjectURL(new Blob([csv], { type: "text/csv" })), "poolhop-daily-recap.csv");
     });
   });
@@ -1331,6 +1375,13 @@ function render({ preserveScroll = false } = {}) {
       e.preventDefault();
       const address = new FormData(form).get("address")?.toString().trim();
       if (!address) return;
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) {
+        document.getElementById("trail-result").innerHTML =
+          `<section class="waiting" role="status"><h2>That address does not look right</h2>
+           <p>A Solana token address is 32-44 characters, letters and numbers only
+           (no 0, O, I or l). Check what you pasted and try again.</p></section>`;
+        return;
+      }
       requestedTrail = address;
       traceToken(address, document.getElementById("trail-result"));
     });

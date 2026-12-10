@@ -26,11 +26,13 @@ export const ENDPOINTS = Object.freeze({
 });
 
 export class CoinGeckoClient {
-  constructor({ apiKey = process.env.COINGECKO_API_KEY ?? null, fetchImpl = fetch, cacheMs = 60_000 } = {}) {
+  constructor({ apiKey = process.env.COINGECKO_API_KEY ?? null, fetchImpl = fetch, cacheMs = 60_000, timeoutMs = 15_000, maxCacheEntries = 500 } = {}) {
     this.apiKey = apiKey || null;
     this.fetchImpl = fetchImpl;
     this.cacheMs = cacheMs;
     this.cache = new Map();
+    this.timeoutMs = timeoutMs;
+    this.maxCacheEntries = maxCacheEntries;
   }
 
   get connected() {
@@ -57,6 +59,7 @@ export class CoinGeckoClient {
     try {
       const res = await this.fetchImpl(`${COINGECKO_BASE}${pathname}`, {
         headers: { "x-cg-pro-api-key": this.apiKey, accept: "application/json" },
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
       if (!res.ok) {
         // Per-panel degradation: caller shows the reason, other panels stay live.
@@ -71,6 +74,10 @@ export class CoinGeckoClient {
       const data = await res.json();
       const result = { ok: true, status: "live", data, asOf: new Date().toISOString() };
       this.cache.set(pathname, { at: Date.now(), result });
+      // Bounded cache: arbitrary token lookups must not grow memory forever.
+      while (this.cache.size > this.maxCacheEntries) {
+        this.cache.delete(this.cache.keys().next().value);
+      }
       return result;
     } catch (err) {
       return { ok: false, status: "network-error", asOf: null, error: String(err?.message ?? err) };

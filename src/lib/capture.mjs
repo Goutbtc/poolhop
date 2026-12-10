@@ -42,8 +42,10 @@ export async function fetchSnapshotData(client, { pages = 5, liqPools = 12, warn
     throw new Error("COINGECKO_API_KEY is not set, so no snapshot can be captured.");
   }
   const taggedBodies = [];
+  let apiCalls = 0;
   for (const cohort of CAPTURE_COHORTS) {
     for (let page = 1; page <= pages; page++) {
+      apiCalls += 1;
       const result = await client.get(cohort.path(page));
       if (!result.ok) throw new Error(`${cohort.tag} page ${page}: ${result.error}`);
       taggedBodies.push({ tag: cohort.tag, body: result.data });
@@ -62,9 +64,13 @@ export async function fetchSnapshotData(client, { pages = 5, liqPools = 12, warn
   let answered = 0;
   for (const pool of largest) {
     if (answered >= liqPools) break;
+    apiCalls += 1;
     const result = await client.get(ENDPOINTS.liquidityEvents(pool.address));
     if (!result.ok) {
       warn(`liquidity events skipped for ${pool.address} (${pool.dex}): ${result.error}`);
+      // Rate limit / network failure: stop spending calls immediately.
+      // A 400 "not tracked" for one DEX is expected and only skips that pool.
+      if (result.status === "rate-limited" || result.status === "network-error") break;
       continue;
     }
     answered += 1;
@@ -72,11 +78,12 @@ export async function fetchSnapshotData(client, { pages = 5, liqPools = 12, warn
       liquidityEvents.push(liquidityEventFromApi(item, pool));
     }
   }
-  return { pools, liquidityEvents };
+  return { pools, liquidityEvents, apiCalls };
 }
 
 export async function captureSnapshot(client, snapshotDir, options = {}) {
-  const { pools, liquidityEvents } = await fetchSnapshotData(client, options);
+  const { pools, liquidityEvents, apiCalls } = await fetchSnapshotData(client, options);
+  if (!pools.length) throw new Error("Capture returned zero pools; refusing to write an empty snapshot.");
   const snapshot = {
     schemaVersion: 1,
     capturedAt: new Date().toISOString(),
@@ -87,5 +94,5 @@ export async function captureSnapshot(client, snapshotDir, options = {}) {
     liquidityEvents,
   };
   const file = await appendSnapshot(snapshotDir, snapshot);
-  return { file, snapshot };
+  return { file, snapshot, apiCalls };
 }
