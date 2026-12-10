@@ -1,0 +1,16 @@
+{
+  "description": "PoolHop \u2014 Solana Liquidity Migration Atlas. Follows Solana long-tail liquidity when it moves house, using CoinGecko onchain data.",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "poolhop",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test test/*.test.mjs",
+    "capture": "node scripts/capture-snapshot.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "license": "MIT"
+}

@@ -1,0 +1,106 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  migrationShareCardSvg,
+  healthShareCardSvg,
+  shareCardFilename,
+  formatUsd,
+} from "../src/lib/sharecard.mjs";
+import { liquidityHealthScore } from "../src/lib/health.mjs";
+
+// Fixture events/scores only — synthetic, never rendered in the UI as real.
+
+const fixtureEvent = {
+  kind: "launchpad-graduation",
+  label: "detected",
+  tokenAddress: "FixtureToken1111111111111111111111111111111",
+  tokenSymbol: "FIXTURE",
+  detectedAt: "2026-12-10T10:00:00.000Z",
+  fromDex: "pump-fun",
+  toDex: "raydium",
+  reserveUsd: 125_000,
+  evidence: [
+    { poolAddress: "FixturePool11111111111111111111111111111111", dex: "pump-fun" },
+    { poolAddress: "FixturePool22222222222222222222222222222222", dex: "raydium" },
+  ],
+};
+
+test("migration card carries token, route, reserve, attribution and WAT as-of", () => {
+  const svg = migrationShareCardSvg(fixtureEvent);
+  assert.match(svg, /^<svg /);
+  assert.match(svg, /width="1200" height="630"/);
+  assert.match(svg, /FIXTURE/);
+  assert.match(svg, /pump-fun {2}→ {2}raydium/);
+  assert.match(svg, /Pool reserve: \$125\.0k/);
+  assert.match(svg, /Data: CoinGecko API · as of 10 Dec 2026, 11:00 WAT/);
+  assert.match(svg, /detected/i);
+});
+
+test("missing figures are omitted, never shown as $0", () => {
+  const svg = migrationShareCardSvg({
+    ...fixtureEvent,
+    kind: "new-pool-for-known-token",
+    reserveUsd: null,
+    amountUsd: undefined,
+  });
+  assert.doesNotMatch(svg, /\$0/);
+  assert.doesNotMatch(svg, /Pool reserve/);
+});
+
+test("large remove card shows the amount removed", () => {
+  const svg = migrationShareCardSvg({
+    ...fixtureEvent,
+    kind: "large-liquidity-remove",
+    amountUsd: 40_000,
+    reserveUsd: null,
+  });
+  assert.match(svg, /Liquidity removed: \$40\.0k/);
+});
+
+test("card refuses to build without a real event, token, or timestamp", () => {
+  assert.throws(() => migrationShareCardSvg(null), /detected event/);
+  assert.throws(() => migrationShareCardSvg({ ...fixtureEvent, detectedAt: null }), /as-of/);
+  assert.throws(
+    () => migrationShareCardSvg({ ...fixtureEvent, tokenSymbol: null, tokenAddress: null }),
+    /token/
+  );
+});
+
+test("token symbols are XML-escaped (no markup injection into the card)", () => {
+  const svg = migrationShareCardSvg({ ...fixtureEvent, tokenSymbol: '<script>"x"</script>' });
+  assert.doesNotMatch(svg, /<script>/);
+  assert.match(svg, /&lt;script&gt;/);
+});
+
+test("health card shows score, partial label, and no-data components", () => {
+  const health = liquidityHealthScore({ pools: [{ reserveUsd: 50_000 }], fdvUsd: 250_000 });
+  assert.equal(health.partial, true);
+  const svg = healthShareCardSvg({
+    tokenSymbol: "FIXTURE",
+    health,
+    asOf: "2026-12-10T10:00:00.000Z",
+  });
+  assert.match(svg, /Liquidity Health Score: [\d.]+ \/ 100/);
+  assert.match(svg, /Partial score/);
+  assert.match(svg, /no data/);
+  assert.match(svg, /Data: CoinGecko API/);
+});
+
+test("health card refuses an insufficient-data (null) score", () => {
+  const health = liquidityHealthScore({});
+  assert.equal(health.score, null);
+  assert.throws(
+    () => healthShareCardSvg({ tokenSymbol: "FIXTURE", health, asOf: "2026-12-10T10:00:00.000Z" }),
+    /insufficient data/
+  );
+});
+
+test("filename is dated and slugged; formatUsd never invents a value", () => {
+  assert.equal(
+    shareCardFilename("migration", "FIX TURE!", "2026-12-10T10:00:00.000Z"),
+    "poolhop-migration-fix-ture-2026-12-10.png"
+  );
+  assert.equal(formatUsd(null), null);
+  assert.equal(formatUsd(Number.NaN), null);
+  assert.equal(formatUsd(2_500_000), "$2.50M");
+});

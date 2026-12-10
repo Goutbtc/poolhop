@@ -1,0 +1,18 @@
+# Secrets — never commit a real key
+.env
+.env.*
+!.env.example
+
+# Snapshot data (captured live; the repo ships code, not market data)
+data/snapshots/*.json
+!data/snapshots/.gitkeep
+
+# Dependencies and build output (PoolHop has none, keep it that way)
+node_modules/
+dist/
+
+# Local temp and OS files
+tmp/
+*.tmp
+*.log
+.DS_Store

@@ -1,0 +1,101 @@
+// Snapshot schema + append-only store.
+//
+// A snapshot is one timestamped capture of a Solana pool cohort from the
+// CoinGecko API. Snapshots are append-only during the hackathon so migration
+// diffs stay auditable: a snapshot file, once written, is never overwritten.
+//
+// Schema (v1):
+// {
+//   schemaVersion: 1,
+//   capturedAt: ISO-8601 string,
+//   network: "solana",
+//   cohort: "megafilter-newest" | "megafilter-trending" | "megafilter-top-reserve" | string,
+//   source: "coingecko-api",
+//   pools: [{
+//     address, dex, tokenAddress, tokenSymbol|null,
+//     reserveUsd|null, volume24hUsd|null, fdvUsd|null,
+//     createdAt|null (ISO), txns24h|null,
+//     launchpad: { completed: boolean, migratedPoolAddress: string|null } | null
+//   }],
+//   liquidityEvents: [{ poolAddress, tokenAddress, kind: "add"|"remove",
+//                       amountUsd, at (ISO), txHash|null }]
+// }
+
+import { mkdir, writeFile, readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+
+export const SNAPSHOT_SCHEMA_VERSION = 1;
+
+export function validateSnapshot(s) {
+  const errors = [];
+  if (!s || typeof s !== "object") return { ok: false, errors: ["snapshot is not an object"] };
+  if (s.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) errors.push("schemaVersion must be 1");
+  if (!s.capturedAt || Number.isNaN(Date.parse(s.capturedAt))) errors.push("capturedAt must be an ISO timestamp");
+  if (s.network !== "solana") errors.push('network must be "solana"');
+  if (!s.cohort || typeof s.cohort !== "string") errors.push("cohort is required");
+  if (s.source !== "coingecko-api") errors.push('source must be "coingecko-api"');
+  if (!Array.isArray(s.pools)) errors.push("pools must be an array");
+  else {
+    s.pools.forEach((p, i) => {
+      if (!p.address) errors.push(`pools[${i}].address is required`);
+      if (!p.dex) errors.push(`pools[${i}].dex is required`);
+      if (!p.tokenAddress) errors.push(`pools[${i}].tokenAddress is required`);
+      for (const k of ["reserveUsd", "volume24hUsd", "fdvUsd"]) {
+        if (p[k] != null && (typeof p[k] !== "number" || Number.isNaN(p[k]) || p[k] < 0))
+          errors.push(`pools[${i}].${k} must be a non-negative number or null`);
+      }
+    });
+  }
+  if (s.liquidityEvents != null && !Array.isArray(s.liquidityEvents))
+    errors.push("liquidityEvents must be an array when present");
+  return { ok: errors.length === 0, errors };
+}
+
+export function snapshotFilename(snapshot) {
+  const stamp = snapshot.capturedAt.replace(/[:.]/g, "-");
+  return `${stamp}__${snapshot.cohort}.json`;
+}
+
+// Append-only: refuses to overwrite an existing snapshot file.
+export async function appendSnapshot(dir, snapshot) {
+  const { ok, errors } = validateSnapshot(snapshot);
+  if (!ok) throw new Error(`Invalid snapshot: ${errors.join("; ")}`);
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, snapshotFilename(snapshot));
+  await writeFile(file, JSON.stringify(snapshot, null, 2) + "\n", { flag: "wx" });
+  return file;
+}
+
+export async function listSnapshots(dir) {
+  let names;
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  return names.filter((n) => n.endsWith(".json")).sort();
+}
+
+export async function readLatestSnapshot(dir) {
+  const names = await listSnapshots(dir);
+  if (!names.length) return null;
+  const raw = await readFile(path.join(dir, names[names.length - 1]), "utf8");
+  return JSON.parse(raw);
+}
+
+// All snapshots, oldest first. Unreadable/invalid files are skipped rather
+// than crashing a panel — the append-only store should never contain any,
+// but a hand-edited file must not take the boards down.
+export async function readAllSnapshots(dir) {
+  const names = await listSnapshots(dir);
+  const snapshots = [];
+  for (const name of names) {
+    try {
+      const parsed = JSON.parse(await readFile(path.join(dir, name), "utf8"));
+      if (validateSnapshot(parsed).ok) snapshots.push(parsed);
+    } catch {
+      /* skip unreadable snapshot file */
+    }
+  }
+  return snapshots.sort((a, b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt));
+}
