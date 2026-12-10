@@ -343,7 +343,8 @@ const server = createServer(async (req, res) => {
   }
   try {
     const body = await readFile(resolved);
-    res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream" });
+    const headers = { "content-type": MIME[path.extname(file)] ?? "application/octet-stream" };
+    res.writeHead(200, headers);
     res.end(body);
   } catch {
     if (path.extname(file) || file.startsWith(".")) return json(res, 404, { error: "not found" });

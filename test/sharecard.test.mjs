@@ -118,6 +118,47 @@ test("filename is dated and slugged; formatUsd never invents a value", () => {
   assert.equal(formatUsd(2_500_000), "$2.50M");
 });
 
+test("every card type carries the fancy frame: watermark, floating badge, lettering, no external refs", () => {
+  const health = liquidityHealthScore({ pools: [{ reserveUsd: 50_000 }], fdvUsd: 250_000 });
+  const cards = [
+    migrationShareCardSvg(fixtureEvent),
+    healthShareCardSvg({ tokenSymbol: "FIXTURE", health, asOf: "2026-12-10T10:00:00.000Z" }),
+    recapShareCardSvg({
+      status: "live", asOf: "2026-12-10T11:00:00Z", trackedReserveUsd: 118_000_000,
+      poolCount: 287, dexCount: 13, zombieShare: 0, eventsToday: 2, newPools24h: 157,
+    }, []),
+  ];
+  for (const svg of cards) {
+    assert.match(svg, />POOLHOP</); // watermark wordmark
+    assert.match(svg, /CoinGecko <tspan/); // floating badge label
+    assert.match(svg, /ONCHAIN DATA/);
+    assert.match(svg, /COINGECKO API/); // edge lettering
+    assert.match(svg, /url\(#ph-accent\)/);
+    assert.match(svg, /Data: CoinGecko API/); // footer attribution stays
+    assert.match(svg, /not financial advice/);
+    assert.doesNotMatch(svg, /<image|href=|https?:\/\/(?!www\.w3\.org)/); // offline-safe (xmlns aside)
+  }
+});
+
+test("very long token names shrink and truncate instead of overflowing", () => {
+  const long = "SUPERLONGTOKENNAMETHATKEEPSGOINGANDGOING123456789";
+  const svg = migrationShareCardSvg({ ...fixtureEvent, tokenSymbol: long });
+  assert.doesNotMatch(svg, new RegExp(long));
+  assert.match(svg, /…/);
+  assert.match(svg, /font-size="32" font-weight="700" letter-spacing="-1"/);
+});
+
+test("typography is embedded subset fonts, identical offline, no external font URLs", () => {
+  const svg = migrationShareCardSvg(fixtureEvent);
+  assert.match(svg, /@font-face\{font-family:'PoolHop Display';src:url\(data:font\/woff2;base64,/);
+  assert.match(svg, /@font-face\{font-family:'PoolHop Mono';src:url\(data:font\/woff2;base64,[A-Za-z0-9+/=]+\) format\('woff2'\);font-weight:500;\}/);
+  assert.match(svg, /@font-face\{font-family:'PoolHop Mono';src:url\(data:font\/woff2;base64,[A-Za-z0-9+/=]+\) format\('woff2'\);font-weight:600;\}/);
+  assert.match(svg, /font-family="'PoolHop Display'/); // headlines / wordmark
+  assert.match(svg, /font-family="'PoolHop Mono'/); // figures / labels
+  assert.doesNotMatch(svg, /url\(https?:/); // no external font fetch
+  assert.ok(svg.length < 60_000, `card SVG stays lean (${svg.length} bytes)`);
+});
+
 test("recap card says plainly when nothing moved today", () => {
   const svg = recapShareCardSvg({
     status: "live", asOf: "2026-12-10T11:00:00Z", trackedReserveUsd: 118_000_000,

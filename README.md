@@ -64,6 +64,11 @@ view shows a waiting state instead. More on that below.
   from real detected events and real scores. There is no placeholder card.
   The server also serves the recap as an OG image at `/og.svg`, and the DEX
   board downloads as CSV.
+- **One identity** — the page and the share cards share the same logo
+  mark, two-tone wordmark, and typography (subsetted Noto Sans Display
+  Bold + Noto Sans Mono, SIL Open Font License 1.1, embedded as base64
+  data URIs in the stylesheet and card SVG — no font CDN, so a cloned copy renders identically
+  offline).
 - **Methodology** — the detector thresholds, the scoring formula, how the
   board and zombie numbers are defined, and the rules PoolHop follows for
   honest data.

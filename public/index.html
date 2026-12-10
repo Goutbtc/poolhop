@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07090c">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' rx='13' fill='%2307090c' stroke='%232dd4bf' stroke-width='4'/%3E%3Crect x='15' y='36' width='8' height='15' rx='2' fill='%232dd4bf'/%3E%3Crect x='28' y='25' width='8' height='26' rx='2' fill='%2334d399'/%3E%3Crect x='41' y='15' width='8' height='36' rx='2' fill='%238dc63f'/%3E%3C/svg%3E">
 <title>PoolHop — Solana Liquidity Migration Atlas</title>
 <meta name="description" content="PoolHop tracks where Solana token liquidity moves: launchpad graduations, new pools on other DEXes, and pools that have gone quiet. Data: CoinGecko API.">
 <link rel="stylesheet" href="/styles.css">
@@ -12,9 +14,19 @@
 <header class="site-header">
   <div class="header-main">
     <a class="brand" href="#/feed">
-      <span class="brand-mark" aria-hidden="true"></span>
+      <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="brand-accent" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#2dd4bf"/><stop offset=".6" stop-color="#34d399"/><stop offset="1" stop-color="#8dc63f"/>
+          </linearGradient>
+        </defs>
+        <rect x="3" y="3" width="58" height="58" rx="13" fill="rgba(45,212,191,.06)" stroke="url(#brand-accent)" stroke-width="4"/>
+        <rect x="15" y="36" width="8" height="15" rx="2" fill="#2dd4bf"/>
+        <rect x="28" y="25" width="8" height="26" rx="2" fill="#34d399" opacity=".78"/>
+        <rect x="41" y="15" width="8" height="36" rx="2" fill="#8dc63f"/>
+      </svg>
       <span>
-        <span class="brand-name">PoolHop</span>
+        <span class="brand-name">Pool<span class="brand-hop">Hop</span></span>
         <span class="brand-sub">Solana Liquidity Migration Atlas</span>
       </span>
     </a>
@@ -40,6 +52,7 @@
       <span><span class="k">Quick scan</span><span class="v" data-status-scan>—</span></span>
     </div>
   </div>
+  <div class="ticker" data-ticker aria-hidden="true" hidden></div>
 </header>
 
 <main id="app" class="app" aria-live="polite"></main>

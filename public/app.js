@@ -1348,6 +1348,54 @@ function triggerDownload(url, filename) {
   a.remove();
 }
 
+// Ticker tape under the status bar, built from the same real market
+// rows the feed already loaded (no new data, no network). One fixed
+// placeholder element in index.html; rebuilt only when the content
+// signature changes, so live SSE/poll re-renders never duplicate the
+// tape or restart its animation mid-scroll.
+let tickerSignature = null;
+function updateTicker() {
+  const tape = document.querySelector("[data-ticker]");
+  if (!tape) return;
+  const pools = [...(feed?.insights?.market?.pools ?? [])]
+    .filter((pool) => pool.tokenSymbol && typeof pool.priceUsd === "number")
+    .sort((a, b) => (b.volume24hUsd ?? -Infinity) - (a.volume24hUsd ?? -Infinity))
+    .slice(0, 14);
+  if (pools.length < 4) return; // keep last good tape; never invent rows
+  const items = pools.map((pool) => {
+    const change = pool.priceChangePct?.h24;
+    const cls = typeof change === "number" && change < 0 ? "neg" : "pos";
+    const changeHtml = typeof change === "number"
+      ? ` <i class="${cls}">${change > 0 ? "+" : ""}${Math.abs(change) >= 1000 ? change.toLocaleString("en-US", { maximumFractionDigits: 0 }) : change.toFixed(2)}%</i>`
+      : "";
+    return `<span><b>${esc(pool.tokenSymbol)}</b> ${priceCell(pool.priceUsd)}${changeHtml}</span>`;
+  });
+  const signature = items.join("");
+  if (signature === tickerSignature && !tape.hidden) return;
+  tickerSignature = signature;
+  tape.innerHTML = `<div class="ticker-track">${signature}${signature}</div>`;
+  tape.hidden = false;
+}
+
+// Card spotlight hover: one delegated listener for the whole page,
+// rAF-throttled, fine pointers only. CSS vars feed the radial glow in
+// styles.css; reduced-motion and touch devices skip it entirely.
+let spotlightFrame = null;
+document.addEventListener("pointermove", (e) => {
+  if (spotlightFrame || e.pointerType !== "mouse") return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const card = e.target.closest?.(".event-card");
+  if (!card) return;
+  const { clientX, clientY } = e;
+  spotlightFrame = requestAnimationFrame(() => {
+    spotlightFrame = null;
+    const r = card.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    card.style.setProperty("--mx", `${((clientX - r.left) / r.width) * 100}%`);
+    card.style.setProperty("--my", `${((clientY - r.top) / r.height) * 100}%`);
+  });
+}, { passive: true });
+
 function render({ preserveScroll = false } = {}) {
   const route = (location.hash.replace("#/", "") || "feed").split("?")[0];
   const view = views[route] ?? views.feed;
@@ -1517,6 +1565,7 @@ function render({ preserveScroll = false } = {}) {
     });
   }
   animateDigestNumbers();
+  updateTicker();
   if (dataChangedOnLastPoll) {
     document.querySelectorAll(".digest, .grid, .insight-block, .headline-stat, .highlight-panel")
       .forEach((el) => el.classList.add("live-flash"));
