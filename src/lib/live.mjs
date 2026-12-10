@@ -90,6 +90,24 @@ export function pollDelayMs(consecutiveFailures, { sseConnected = false } = {}) 
   return Math.min(5 * 60_000, POLL_INTERVAL_MS * 2 ** (consecutiveFailures - 1));
 }
 
+/**
+ * Migration-feed scroll window behaviour when fresh events land.
+ * At (or near) the top, new cards are already in view: stay pinned to
+ * the top. Scrolled down reading older moves, never yank the reader —
+ * count the fresh events as pending and show a "new moves" pill instead.
+ * Pure so the browser wiring and the unit tests share the rule.
+ */
+export const FEED_SCROLL_TOP_THRESHOLD_PX = 24;
+
+export function feedScrollDecision({ scrollTop = 0, freshCount = 0, pendingNewCount = 0 } = {}) {
+  const fresh = Math.max(0, Math.floor(freshCount) || 0);
+  const pending = Math.max(0, Math.floor(pendingNewCount) || 0);
+  const atTop = !(scrollTop > FEED_SCROLL_TOP_THRESHOLD_PX);
+  if (atTop) return { action: "top", atTop: true, pendingNewCount: 0 };
+  if (fresh > 0) return { action: "pill", atTop: false, pendingNewCount: pending + fresh };
+  return { action: pending > 0 ? "pill" : "keep", atTop: false, pendingNewCount: pending };
+}
+
 /** SSE reconnect delay: 1s doubling to a 60s cap, so no reconnect storm. */
 export function sseReconnectDelayMs(consecutiveFailures) {
   if (!consecutiveFailures || consecutiveFailures < 1) return 1_000;

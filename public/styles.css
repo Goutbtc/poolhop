@@ -622,3 +622,94 @@ tr.market-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   table.market-table .token-cell { min-width: 196px; }
   .market-wrap { max-height: 560px; }
 }
+
+/* ---------- Compact event cards + bounded feed scroll window ---------- */
+/* However many moves get detected, the panel height never grows past
+   two rows of cards (6 visible on desktop); older moves scroll inside. */
+.feed-panel {
+  margin-top: 18px;
+  background: var(--panel); border: 1px solid var(--line-2);
+  border-top: 2px solid var(--accent); border-radius: var(--radius);
+}
+.feed-panel-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 10px 14px 9px; border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.feed-panel-head h2 {
+  margin: 0; font-size: 12px; font-weight: 700; letter-spacing: .16em;
+  text-transform: uppercase; color: var(--ink);
+}
+.feed-scroll-hint { color: var(--faint); font-size: 11.5px; }
+.feed-new-pill {
+  margin-left: auto; cursor: pointer;
+  font: 700 11px/1 var(--sans); letter-spacing: .04em;
+  color: #06231e; background: var(--accent);
+  border: 1px solid var(--accent); border-radius: 999px; padding: 7px 12px;
+}
+.feed-new-pill:hover { filter: brightness(1.1); }
+.feed-scroll {
+  max-height: 452px; overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior-y: auto; /* page keeps scrolling at the ends */
+  scroll-behavior: smooth; scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+.feed-scroll::-webkit-scrollbar { width: 8px; }
+.feed-scroll::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 4px; }
+.feed-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.feed-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px; margin-top: 0; padding: 12px;
+}
+@media (max-width: 1100px) {
+  .feed-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .feed-scroll { scroll-behavior: auto; }
+}
+
+.event-card { padding: 11px 13px 10px; min-width: 0; }
+.event-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.event-card .tag { font-size: 9.5px; padding: 1px 6px; }
+.event-when {
+  font-family: var(--mono); font-size: 10.5px; color: var(--faint);
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.event-card h3.event-title { margin: 7px 0 1px; font-size: 15px; gap: 8px; }
+.event-card .avatar-chip { width: 24px; height: 24px; border-radius: 6px; font-size: 10px; }
+.event-card .event-kind { font-size: 12.5px; }
+.event-card .event-route { font-size: 12.5px; line-height: 1.45; }
+.event-figure {
+  display: block; margin-top: 2px;
+  font-family: var(--sans); font-weight: 500; color: var(--muted); font-size: 12.5px;
+}
+.event-figure strong { color: var(--ink); font-family: var(--mono); font-weight: 600; }
+.event-card .dumbbell { max-width: 240px; margin-top: 5px; }
+.event-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line);
+}
+.event-card .event-meta { margin: 0; padding: 0; border: 0; font-size: 10.5px; min-width: 0; }
+.event-card .share-btn-small { flex: none; min-height: 30px; padding: 6px 10px; }
+
+@media (max-width: 760px) {
+  /* One column: about 3 compact cards visible, then the page scrolls
+     on past the panel — no nested-scroll trap. */
+  .feed-grid { grid-template-columns: 1fr; padding: 10px; }
+  .feed-scroll { max-height: 572px; }
+  .feed-scroll-hint { display: none; }
+  .event-card .share-btn-small { min-height: 38px; padding: 8px 12px; }
+}
+
+/* Icon-only card download button (label in aria-label + tooltip). */
+.share-btn-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; min-height: 34px; padding: 0; flex: none;
+}
+.share-btn-icon svg { display: block; }
+.event-card .share-btn-icon { margin-top: 0; }
+@media (max-width: 760px) {
+  .share-btn-icon { width: 40px; height: 40px; min-height: 40px; }
+}

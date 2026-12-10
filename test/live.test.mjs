@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   eventKey, diffNewEvents, medianIntervalMinutes, nextCapture,
-  formatCountdown, formatUpdatedAgo, pollDelayMs,
+  formatCountdown, formatUpdatedAgo, pollDelayMs, feedScrollDecision,
 } from "../src/lib/live.mjs";
 
 const ev = (over = {}) => ({
@@ -69,4 +69,36 @@ test("poll delay backs off on failures and caps at five minutes", () => {
   assert.equal(pollDelayMs(2), 120_000);
   assert.equal(pollDelayMs(3), 240_000);
   assert.equal(pollDelayMs(9), 300_000);
+});
+
+test("feed scroll: fresh events pin to top only when already at top", () => {
+  // At top: stay at top, nothing pending, however many arrive.
+  assert.deepEqual(
+    feedScrollDecision({ scrollTop: 0, freshCount: 3, pendingNewCount: 0 }),
+    { action: "top", atTop: true, pendingNewCount: 0 }
+  );
+  // Near-top (within threshold) still counts as at top.
+  assert.equal(feedScrollDecision({ scrollTop: 24, freshCount: 1 }).action, "top");
+  // Scrolled down: no yank, fresh events accumulate behind the pill.
+  assert.deepEqual(
+    feedScrollDecision({ scrollTop: 400, freshCount: 2, pendingNewCount: 1 }),
+    { action: "pill", atTop: false, pendingNewCount: 3 }
+  );
+  // Scrolled down, nothing fresh: keep position, pill state unchanged.
+  assert.deepEqual(
+    feedScrollDecision({ scrollTop: 400, freshCount: 0, pendingNewCount: 0 }),
+    { action: "keep", atTop: false, pendingNewCount: 0 }
+  );
+  assert.equal(
+    feedScrollDecision({ scrollTop: 400, freshCount: 0, pendingNewCount: 2 }).action,
+    "pill"
+  );
+  // Returning to the top clears anything pending.
+  assert.equal(
+    feedScrollDecision({ scrollTop: 0, freshCount: 0, pendingNewCount: 5 }).pendingNewCount,
+    0
+  );
+  // Junk inputs never produce a negative or NaN pending count.
+  assert.equal(feedScrollDecision({ scrollTop: NaN, freshCount: -2 }).pendingNewCount, 0);
+  assert.equal(feedScrollDecision().action, "top");
 });

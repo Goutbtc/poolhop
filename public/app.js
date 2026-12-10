@@ -14,7 +14,7 @@ import {
 import { chartGeometry, formatPrice } from "/lib/ohlcv.mjs";
 import {
   eventKey, diffNewEvents, medianIntervalMinutes, nextCapture,
-  formatCountdown, formatUpdatedAgo, pollDelayMs, sseReconnectDelayMs,
+  formatCountdown, formatUpdatedAgo, pollDelayMs, sseReconnectDelayMs, feedScrollDecision,
   DEFAULT_CAPTURE_INTERVAL_MINUTES,
 } from "/lib/live.mjs";
 import { dumbbellLayout, isSameDexRoute, routeDescription } from "/lib/cardlayout.mjs";
@@ -30,6 +30,7 @@ let pollFailures = 0;
 let pollTimer = null;
 let seenEventKeys = null; // null until first feed load
 let freshEventKeys = new Set(); // events first seen on the latest poll
+let feedPendingNew = 0; // fresh moves waiting above while reader is scrolled down
 let captureIntervalMinutes = DEFAULT_CAPTURE_INTERVAL_MINUTES;
 let dataChangedOnLastPoll = false;
 let sseSource = null; // EventSource when push is connected
@@ -544,8 +545,19 @@ async function loadAllInner({ initial = false } = {}) {
   }
   // Highlight stays until a newer batch of events replaces it, so it
   // does not vanish on the next quiet poll before anyone sees it.
-  if (initial) freshEventKeys = new Set();
-  else if (diff.fresh.size) freshEventKeys = diff.fresh;
+  if (initial) { freshEventKeys = new Set(); feedPendingNew = 0; }
+  else if (diff.fresh.size) {
+    freshEventKeys = diff.fresh;
+    // Scrolled down reading older moves? Count the fresh ones behind a
+    // pill instead of yanking the feed back to the top. At the top (or
+    // not looking at the feed) they are simply in view.
+    const scroller = document.querySelector("[data-feed-scroll]");
+    feedPendingNew = feedScrollDecision({
+      scrollTop: scroller?.scrollTop ?? 0,
+      freshCount: diff.fresh.size,
+      pendingNewCount: feedPendingNew,
+    }).pendingNewCount;
+  }
   else {
     const present = new Set((feed?.events ?? []).map(eventKey));
     freshEventKeys = new Set([...freshEventKeys].filter((k) => present.has(k)));
@@ -612,6 +624,10 @@ const waiting = (what) => `
     does not fill the gap with sample numbers.</p>
   </section>`;
 
+// Icon-only download button for cards: keeps cards compact, label lives
+// in aria-label + tooltip so it stays clear for screen readers and hover.
+const downloadIcon = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 21h16"/></svg>`;
+
 const KIND_LABELS = {
   "launchpad-graduation": "Launchpad graduation",
   "new-pool-for-known-token": "New pool for known token",
@@ -629,13 +645,13 @@ function dumbbell(ev) {
   const after = before + ev.reserveUsd;
   const layout = dumbbellLayout(before, after);
   if (!layout) return "";
-  return `<svg class="dumbbell" viewBox="0 0 ${layout.width} 46" role="img" aria-label="Tracked reserve before ${esc(formatUsd(before))}, after ${esc(formatUsd(after))}">
-    <line x1="${layout.trackStart}" y1="14" x2="${layout.trackEnd}" y2="14" stroke="#263444" stroke-width="1.5"/>
-    <line x1="${layout.beforeX.toFixed(1)}" y1="14" x2="${layout.afterX.toFixed(1)}" y2="14" stroke="#2dd4bf" stroke-width="2.5"/>
-    <circle cx="${layout.beforeX.toFixed(1)}" cy="14" r="5" fill="#5d7183"/>
-    <circle cx="${layout.afterX.toFixed(1)}" cy="14" r="5" fill="#2dd4bf"/>
-    <text x="${layout.beforeLabel.x}" y="38" text-anchor="${layout.beforeLabel.anchor}" class="svg-label">${esc(formatUsd(before))} before</text>
-    <text x="${layout.afterLabel.x}" y="38" text-anchor="${layout.afterLabel.anchor}" class="svg-label svg-label-after">${esc(formatUsd(after))} after</text></svg>`;
+  return `<svg class="dumbbell" viewBox="0 0 ${layout.width} 38" role="img" aria-label="Tracked reserve before ${esc(formatUsd(before))}, after ${esc(formatUsd(after))}">
+    <line x1="${layout.trackStart}" y1="11" x2="${layout.trackEnd}" y2="11" stroke="#263444" stroke-width="1.5"/>
+    <line x1="${layout.beforeX.toFixed(1)}" y1="11" x2="${layout.afterX.toFixed(1)}" y2="11" stroke="#2dd4bf" stroke-width="2.5"/>
+    <circle cx="${layout.beforeX.toFixed(1)}" cy="11" r="4.5" fill="#5d7183"/>
+    <circle cx="${layout.afterX.toFixed(1)}" cy="11" r="4.5" fill="#2dd4bf"/>
+    <text x="${layout.beforeLabel.x}" y="32" text-anchor="${layout.beforeLabel.anchor}" class="svg-label">${esc(formatUsd(before))} before</text>
+    <text x="${layout.afterLabel.x}" y="32" text-anchor="${layout.afterLabel.anchor}" class="svg-label svg-label-after">${esc(formatUsd(after))} after</text></svg>`;
 }
 
 function eventCard(ev, index) {
@@ -647,19 +663,25 @@ function eventCard(ev, index) {
     .map((e) => `<a href="${esc(e.explorerUrl)}" target="_blank" rel="noopener noreferrer">${e.txHash ? "transaction" : `pool${e.dex ? ` (${esc(e.dex)})` : ""}`}</a>`)
     .join(" · ");
   const isNew = freshEventKeys.has(eventKey(ev));
+  const figure = amount
+    ? `Liquidity ${ev.kind === "large-liquidity-remove" ? "removed" : "added"} <strong>${esc(amount)}</strong>`
+    : reserve ? `Pool reserve <strong>${esc(reserve)}</strong>` : "";
   return `
     <article class="card event-card${isNew ? " is-new" : ""}">
-      <span class="tag">${isNew ? "New · Detected" : "Detected"}${ev.source === "fast-scan" ? " · quick scan" : ""}</span>
+      <div class="event-head">
+        <span class="tag">${isNew ? "New · Detected" : "Detected"}${ev.source === "fast-scan" ? " · quick scan" : ""}</span>
+        <span class="event-when">${esc(formatAsOfWat(ev.detectedAt) ?? "")}</span>
+      </div>
       <h3 class="event-title">${avatarChip(ev.tokenSymbol ?? token, ev.tokenAddress)}<span>${esc(token)}</span></h3>
       <p class="event-kind">${esc(KIND_LABELS[ev.kind] ?? "Liquidity migration")}</p>
-      ${ev.fromDex || ev.toDex ? `<p class="event-route">${isSameDexRoute(ev.fromDex, ev.toDex)
+      ${ev.fromDex || ev.toDex || figure ? `<p class="event-route">${ev.fromDex || ev.toDex ? (isSameDexRoute(ev.fromDex, ev.toDex)
         ? `${dexBadge(ev.toDex)} Another pool on ${esc(ev.toDex)}`
-        : `${ev.fromDex ? `${dexBadge(ev.fromDex)} ${esc(ev.fromDex)}` : "—"} <span class="route-arrow">→</span> ${ev.toDex ? `${dexBadge(ev.toDex)} ${esc(ev.toDex)}` : "—"}`}</p>` : ""}
-      ${amount ? `<p>Liquidity ${ev.kind === "large-liquidity-remove" ? "removed" : "added"}: <strong>${esc(amount)}</strong></p>` : ""}
-      ${!amount && reserve ? `<p>Pool reserve: <strong>${esc(reserve)}</strong></p>` : ""}
+        : `${ev.fromDex ? `${dexBadge(ev.fromDex)} ${esc(ev.fromDex)}` : "—"} <span class="route-arrow">→</span> ${ev.toDex ? `${dexBadge(ev.toDex)} ${esc(ev.toDex)}` : "—"}`) : ""}${figure ? `<span class="event-figure">${figure}</span>` : ""}</p>` : ""}
       ${dumbbell(ev)}
-      <p class="event-meta">${esc(formatAsOfWat(ev.detectedAt) ?? "")}${evidence ? ` · Evidence: ${evidence}` : ""}</p>
-      <button type="button" class="share-btn" data-share-event="${index}">Download share card (PNG)</button>
+      <div class="event-foot">
+        <p class="event-meta">${evidence ? `Evidence: ${evidence}` : ""}</p>
+        <button type="button" class="share-btn share-btn-icon" data-share-event="${index}" aria-label="Download share card (PNG)" title="Download share card (PNG)">${downloadIcon}</button>
+      </div>
     </article>`;
 }
 
@@ -684,7 +706,21 @@ function feedBody() {
         : "When a graduation, a new pool or a large liquidity event is detected, it will show here with a link to the evidence."}</p>
     </section>`;
   }
-  return `<div class="grid">${feed.events.map(eventCard).join("")}</div>`;
+  // Bounded scroll window: however many moves get detected, the feed
+  // panel stays the same height and the rest of the page stays in reach.
+  const n = feed.events.length;
+  return `
+  <section class="feed-panel" aria-label="Detected moves">
+    <div class="feed-panel-head">
+      <h2>Detected moves</h2>
+      <span class="highlight-chip">${n} move${n === 1 ? "" : "s"} · newest first</span>
+      <span class="feed-scroll-hint">scroll inside for older moves</span>
+      <button type="button" class="feed-new-pill" data-feed-new-pill ${feedPendingNew > 0 ? "" : "hidden"}>↑ ${feedPendingNew} new move${feedPendingNew === 1 ? "" : "s"}</button>
+    </div>
+    <div class="feed-scroll" data-feed-scroll tabindex="0" role="region" aria-label="Detected moves, scrollable list">
+      <div class="grid feed-grid">${feed.events.map(eventCard).join("")}</div>
+    </div>
+  </section>`;
 }
 
 function dexBody() {
@@ -1015,7 +1051,7 @@ function trailHtml(t) {
       <div class="stat-box"><span class="stat-box-label">POOLS · DEXES</span><span class="stat-box-value">${frag.poolCount} · ${frag.dexCount}</span></div>
     </div>
     <div class="bullets">${bullets}</div>
-    ${t.health.score != null ? `<button type="button" class="share-btn" data-share-health>Download health card (PNG)</button>` : ""}
+    ${t.health.score != null ? `<button type="button" class="share-btn share-btn-icon" data-share-health aria-label="Download health card (PNG)" title="Download health card (PNG)">${downloadIcon}</button>` : ""}
   </section>
   ${chartPanelHtml(t)}
   <section class="insight-block"><h2>Fragmentation: ${esc(frag.label)}</h2>
@@ -1318,6 +1354,12 @@ function render({ preserveScroll = false } = {}) {
   const routeChanged = route !== currentRoute;
   currentRoute = route;
   const scrollY = window.scrollY;
+  // Feed scroll window position survives live re-renders, so a reader
+  // halfway through older moves is not thrown back to the top.
+  const oldFeedScroll = document.querySelector("[data-feed-scroll]");
+  const savedFeedScroll = oldFeedScroll && !routeChanged
+    ? { top: oldFeedScroll.scrollTop, height: oldFeedScroll.scrollHeight }
+    : null;
   // Preserve trail input (value, focus, cursor) across live re-renders.
   const oldInput = document.querySelector("#trail-form input[name=address]");
   const savedInput = oldInput
@@ -1448,6 +1490,31 @@ function render({ preserveScroll = false } = {}) {
       form.querySelector("input[name=address]").value = requestedTrail;
       traceToken(requestedTrail, document.getElementById("trail-result"));
     }
+  }
+  // Restore the feed window: same reading position, shifted by however
+  // much height fresh cards added above it. At the top it stays pinned
+  // to 0 so new moves land in view.
+  const feedScroll = document.querySelector("[data-feed-scroll]");
+  const feedPill = document.querySelector("[data-feed-new-pill]");
+  if (feedScroll) {
+    if (savedFeedScroll && preserveScroll) {
+      const delta = feedScroll.scrollHeight - savedFeedScroll.height;
+      feedScroll.scrollTop = feedPendingNew > 0 && savedFeedScroll.top > 24
+        ? savedFeedScroll.top + Math.max(0, delta)
+        : savedFeedScroll.top;
+    }
+    feedScroll.addEventListener("scroll", () => {
+      if (feedScroll.scrollTop <= 24 && feedPendingNew > 0) {
+        feedPendingNew = 0;
+        if (feedPill) feedPill.hidden = true;
+      }
+    }, { passive: true });
+    feedPill?.addEventListener("click", () => {
+      feedPendingNew = 0;
+      feedPill.hidden = true;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      feedScroll.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+    });
   }
   animateDigestNumbers();
   if (dataChangedOnLastPoll) {
