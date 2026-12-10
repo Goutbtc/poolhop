@@ -18,6 +18,7 @@ import {
   DEFAULT_CAPTURE_INTERVAL_MINUTES,
 } from "/lib/live.mjs";
 import { dumbbellLayout, isSameDexRoute, routeDescription } from "/lib/cardlayout.mjs";
+import { modalTitle, shareText, decideShare, classifyShareError, shareStatusMessage } from "/lib/cardmodal.mjs";
 
 const app = document.getElementById("app");
 let status = { connected: false, state: "waiting-for-key", latestSnapshotAt: null };
@@ -294,7 +295,7 @@ function recapPanel() {
       <div class="recap-foot">
         <span class="recap-credit">PoolHop · Data: CoinGecko API</span>
         <span class="recap-actions">
-          <button type="button" class="share-btn share-btn-small" data-share-recap>PNG</button>
+          <button type="button" class="share-btn share-btn-small" data-share-recap aria-label="Preview recap card" title="Preview recap card">PNG</button>
           <button type="button" class="share-btn share-btn-small" data-csv="recap">CSV</button>
         </span>
       </div>
@@ -680,7 +681,7 @@ function eventCard(ev, index) {
       ${dumbbell(ev)}
       <div class="event-foot">
         <p class="event-meta">${evidence ? `Evidence: ${evidence}` : ""}</p>
-        <button type="button" class="share-btn share-btn-icon" data-share-event="${index}" aria-label="Download share card (PNG)" title="Download share card (PNG)">${downloadIcon}</button>
+        <button type="button" class="share-btn share-btn-icon" data-share-event="${index}" aria-label="Preview share card" title="Preview share card">${downloadIcon}</button>
       </div>
     </article>`;
 }
@@ -821,7 +822,7 @@ function shareBody() {
     ${waiting("Share Cards")}
     <div class="grid">
       <article class="card"><span class="tag">Migration card</span><h3>One detected move, one dated PNG</h3>
-        <p>Every event in the Migration Feed has a download button. It makes a
+        <p>Every event in the Migration Feed has a card button. It opens a preview of a
         1200×630 card with the token, the from-DEX → to-DEX route, the amount
         where known, and the evidence pool. The CoinGecko credit and as-of time
         are printed on the card itself.</p></article>
@@ -830,11 +831,11 @@ function shareBody() {
         whether it is partial or full, and all five parts. If an input is
         missing, the card says “no data” instead of guessing.</p></article>
     </div>
-    <p class="board-note">Cards are never made from placeholder data. The download
+    <p class="board-note">Cards are never made from placeholder data. The card
     buttons only appear next to real detected events and real scores.</p>`;
   }
-  return recap + `<p class="board-note">Pick a detected migration and download its
-    share card. It is a dated 1200×630 PNG with the CoinGecko credit printed on it.</p>
+  return recap + `<p class="board-note">Pick a detected migration to preview its
+    share card, then download or share it. It is a dated 1200×630 PNG with the CoinGecko credit printed on it.</p>
     <div class="grid">${feed.events.map(eventCard).join("")}</div>`;
 }
 
@@ -1051,7 +1052,7 @@ function trailHtml(t) {
       <div class="stat-box"><span class="stat-box-label">POOLS · DEXES</span><span class="stat-box-value">${frag.poolCount} · ${frag.dexCount}</span></div>
     </div>
     <div class="bullets">${bullets}</div>
-    ${t.health.score != null ? `<button type="button" class="share-btn share-btn-icon" data-share-health aria-label="Download health card (PNG)" title="Download health card (PNG)">${downloadIcon}</button>` : ""}
+    ${t.health.score != null ? `<button type="button" class="share-btn share-btn-icon" data-share-health aria-label="Preview health card" title="Preview health card">${downloadIcon}</button>` : ""}
   </section>
   ${chartPanelHtml(t)}
   <section class="insight-block"><h2>Fragmentation: ${esc(frag.label)}</h2>
@@ -1116,15 +1117,18 @@ function wireTrailButtons(scope, { silentChart = false } = {}) {
   if (scope.querySelector("#chart-wrap")) loadOhlcv(scope, ohlcvState.timeframe, { silent: silentChart });
   scope.querySelector("[data-share-health]")?.addEventListener("click", () => {
     if (!lastTrail) return;
-    downloadCard(
-      healthShareCardSvg({
+    openCardPreview({
+      svg: healthShareCardSvg({
         tokenSymbol: lastTrail.token.symbol,
         tokenAddress: lastTrail.token.address,
         health: lastTrail.health,
         asOf: lastTrail.asOf,
       }),
-      shareCardFilename("health", lastTrail.token.symbol || lastTrail.token.address, lastTrail.asOf)
-    );
+      filename: shareCardFilename("health", lastTrail.token.symbol || lastTrail.token.address, lastTrail.asOf),
+      kind: "health",
+      label: lastTrail.token.symbol || lastTrail.token.address,
+      trigger: scope.querySelector("[data-share-health]"),
+    });
   });
 }
 
@@ -1202,7 +1206,7 @@ const views = {
     <section class="hero">
       <p class="eyebrow">05 · Share Cards · Dated Media Export</p>
       <h1>Turn a detected move into a card you can post.</h1>
-      <p class="lede">Download a dated PNG of a detected migration or a token's
+      <p class="lede">Preview a dated PNG card of a detected migration or a token's
       Liquidity Health Score, ready for X or a newsletter. The CoinGecko credit
       and as-of time are printed on the image.</p>
       ${attribution()}
@@ -1304,32 +1308,253 @@ const views = {
     </section>`,
 };
 
-// Rasterise an SVG card to PNG in the browser; fall back to downloading the
-// SVG itself if canvas rasterisation is unavailable.
-async function downloadCard(svg, filename) {
+// --- Share-card preview modal ---
+// Clicking a card icon opens a preview first — nothing downloads until
+// Bright (or any visitor) chooses Download PNG or Share inside the modal.
+// The modal lives in #card-modal-root, outside #app, so live SSE/poll
+// re-renders of the page can never close or break an open preview.
+// Recap/board CSV buttons stay direct downloads: they are data files,
+// not cards, so there is nothing to preview.
+let cardModal = null; // { id, svg, filename, title, text, pngBlob, pngUrl, svgUrl, trigger, status }
+let cardModalSeq = 0;
+
+const shareIcon = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/></svg>`;
+
+// Rasterise an SVG card to a PNG blob in the browser.
+async function renderCardPng(svg) {
   const svgUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
   try {
     const img = new Image();
     await new Promise((resolve, reject) => {
       img.onload = resolve;
-      img.onerror = reject;
+      img.onerror = () => reject(new Error("card image failed to load"));
       img.src = svgUrl;
     });
     const canvas = document.createElement("canvas");
     canvas.width = 1200;
     canvas.height = 630;
-    canvas.getContext("2d").drawImage(img, 0, 0, 1200, 630);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("canvas unavailable");
+    ctx.drawImage(img, 0, 0, 1200, 630);
     const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!png) throw new Error("canvas PNG unavailable");
-    const pngUrl = URL.createObjectURL(png);
-    triggerDownload(pngUrl, filename);
-    setTimeout(() => URL.revokeObjectURL(pngUrl), 4000);
+    return png;
+  } finally {
+    URL.revokeObjectURL(svgUrl);
+  }
+}
+
+function cardModalRoot() {
+  let root = document.getElementById("card-modal-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "card-modal-root";
+    document.body.appendChild(root);
+  }
+  return root;
+}
+
+function setModalStatus(message) {
+  const el = document.querySelector("[data-card-modal-status]");
+  if (el) el.textContent = message ?? "";
+}
+
+function paintCardModal() {
+  const root = cardModalRoot();
+  if (!cardModal) { root.innerHTML = ""; return; }
+  const m = cardModal;
+  const ready = m.status === "ready";
+  const failed = m.status === "error";
+  root.innerHTML = `
+  <div class="card-modal-backdrop" data-card-modal-backdrop>
+    <div class="card-modal" role="dialog" aria-modal="true" aria-labelledby="card-modal-title">
+      <div class="card-modal-head">
+        <p class="eyebrow">Share card preview</p>
+        <button type="button" class="card-modal-close" data-card-modal-close aria-label="Close preview">✕</button>
+      </div>
+      <h2 id="card-modal-title" class="card-modal-title" title="${esc(m.title)}">${esc(m.title)}</h2>
+      <div class="card-modal-stage">
+        <img class="card-modal-img" src="${m.pngUrl ?? m.svgUrl}" alt="${esc(m.title)}" width="1200" height="630">
+        ${m.status === "rendering" ? `<p class="card-modal-loading" role="status"><span class="pulse" aria-hidden="true"></span>Making the PNG…</p>` : ""}
+        ${failed ? `<p class="card-modal-error" role="alert">The PNG could not be made in this browser. You can try again, download the SVG version, or share the page link.</p>` : ""}
+      </div>
+      <p class="card-modal-status" data-card-modal-status aria-live="polite"></p>
+      <div class="card-modal-actions">
+        ${failed
+          ? `<button type="button" class="share-btn card-modal-btn" data-card-modal-retry>Try PNG again</button>
+             <button type="button" class="share-btn card-modal-btn" data-card-modal-download-svg>Download SVG</button>`
+          : `<button type="button" class="share-btn card-modal-btn card-modal-btn-primary" data-card-modal-download ${ready ? "" : "disabled"}>${downloadIcon} Download PNG</button>`}
+        <button type="button" class="share-btn card-modal-btn" data-card-modal-share ${m.status === "rendering" ? "disabled" : ""}>${shareIcon} Share</button>
+        <button type="button" class="share-btn card-modal-btn" data-card-modal-close>Close</button>
+      </div>
+    </div>
+  </div>`;
+  root.querySelector("[data-card-modal-backdrop]").addEventListener("mousedown", (e) => {
+    if (e.target === e.currentTarget) closeCardModal();
+  });
+  root.querySelectorAll("[data-card-modal-close]").forEach((btn) =>
+    btn.addEventListener("click", closeCardModal));
+  root.querySelector("[data-card-modal-download]")?.addEventListener("click", downloadFromModal);
+  root.querySelector("[data-card-modal-download-svg]")?.addEventListener("click", downloadSvgFromModal);
+  root.querySelector("[data-card-modal-retry]")?.addEventListener("click", () => { void makeModalPng(); });
+  root.querySelector("[data-card-modal-share]")?.addEventListener("click", () => { void shareFromModal(); });
+  root.querySelector(".card-modal").addEventListener("keydown", onModalKeydown);
+}
+
+function onModalKeydown(e) {
+  if (!cardModal) return;
+  if (e.key === "Escape") { e.preventDefault(); closeCardModal(); return; }
+  if (e.key !== "Tab") return;
+  const focusables = [...document.querySelectorAll(
+    ".card-modal button:not([disabled])")].filter((el) => el.offsetParent !== null);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+async function makeModalPng() {
+  const m = cardModal;
+  if (!m) return;
+  const id = m.id;
+  m.status = "rendering";
+  paintCardModal();
+  try {
+    const png = await renderCardPng(m.svg);
+    if (!cardModal || cardModal.id !== id) return; // closed/replaced meanwhile
+    if (m.pngUrl) URL.revokeObjectURL(m.pngUrl);
+    m.pngBlob = png;
+    m.pngUrl = URL.createObjectURL(png);
+    m.status = "ready";
+    paintCardModal();
+    document.querySelector("[data-card-modal-download]")?.focus();
   } catch {
-    triggerDownload(svgUrl, filename.replace(/\.png$/, ".svg"));
-    setTimeout(() => URL.revokeObjectURL(svgUrl), 4000);
+    if (!cardModal || cardModal.id !== id) return;
+    m.status = "error";
+    paintCardModal();
+    document.querySelector("[data-card-modal-retry]")?.focus();
+  }
+}
+
+function openCardPreview({ svg, filename, kind, label, trigger }) {
+  if (cardModal) closeCardModal({ restoreFocus: false });
+  const id = ++cardModalSeq;
+  cardModal = {
+    id,
+    svg,
+    filename,
+    kind,
+    title: modalTitle(kind, label),
+    text: shareText(kind, label),
+    pngBlob: null,
+    pngUrl: null,
+    svgUrl: URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })),
+    trigger: trigger ?? document.activeElement,
+    status: "rendering",
+  };
+  document.body.classList.add("card-modal-open");
+  paintCardModal();
+  document.querySelector(".card-modal-close")?.focus();
+  void makeModalPng();
+}
+
+function closeCardModal({ restoreFocus = true } = {}) {
+  if (!cardModal) return;
+  const { pngUrl, svgUrl, trigger } = cardModal;
+  cardModal = null;
+  cardModalSeq += 1; // invalidate any in-flight PNG render
+  if (pngUrl) URL.revokeObjectURL(pngUrl);
+  if (svgUrl) URL.revokeObjectURL(svgUrl);
+  cardModalRoot().innerHTML = "";
+  document.body.classList.remove("card-modal-open");
+  if (!restoreFocus) return;
+  if (trigger?.isConnected) trigger.focus();
+  else {
+    app.setAttribute("tabindex", "-1");
+    app.focus({ preventScroll: true });
+  }
+}
+
+function downloadFromModal() {
+  if (!cardModal?.pngUrl) return;
+  triggerDownload(cardModal.pngUrl, cardModal.filename);
+  setModalStatus("Download started.");
+}
+
+function downloadSvgFromModal() {
+  if (!cardModal?.svgUrl) return;
+  triggerDownload(cardModal.svgUrl, cardModal.filename.replace(/\.png$/, ".svg"));
+  setModalStatus("SVG download started.");
+}
+
+async function copyPageLink() {
+  const url = location.href;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+      return true;
+    }
+    throw new Error("clipboard api unavailable");
+  } catch {
+    // Older/insecure-context fallback.
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = url;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function shareFromModal() {
+  const m = cardModal;
+  if (!m) return;
+  const file = m.pngBlob
+    ? new File([m.pngBlob], m.filename, { type: "image/png" })
+    : null;
+  let canShareFiles = false;
+  try {
+    canShareFiles = Boolean(file && navigator.canShare?.({ files: [file] }));
+  } catch { canShareFiles = false; }
+  const mode = decideShare({
+    hasShare: typeof navigator.share === "function",
+    canShareFiles,
+    hasPng: Boolean(m.pngBlob),
+    hasClipboard: Boolean(navigator.clipboard?.writeText) || typeof document.execCommand === "function",
+  });
+  if (mode === "file" || mode === "link") {
+    try {
+      if (mode === "file") {
+        await navigator.share({ files: [file], title: m.title, text: m.text });
+        setModalStatus(shareStatusMessage("shared-file"));
+      } else {
+        await navigator.share({ title: m.title, text: m.text, url: location.href });
+        setModalStatus(shareStatusMessage("shared-link"));
+      }
+      return;
+    } catch (err) {
+      if (classifyShareError(err) === "cancelled") {
+        setModalStatus(shareStatusMessage("cancelled"));
+        return;
+      }
+      // Fall through to copy-link; never claim the share worked.
+    }
+  }
+  if (mode === "none") {
+    setModalStatus(shareStatusMessage("unsupported"));
     return;
   }
-  setTimeout(() => URL.revokeObjectURL(svgUrl), 4000);
+  const copied = await copyPageLink();
+  setModalStatus(shareStatusMessage(copied ? "copied" : "copy-failed"));
 }
 
 const csvCell = (c) => {
@@ -1441,20 +1666,26 @@ function render({ preserveScroll = false } = {}) {
     btn.addEventListener("click", () => {
       const ev = feed?.events?.[Number(btn.dataset.shareEvent)];
       if (!ev) return;
-      downloadCard(
-        migrationShareCardSvg(ev),
-        shareCardFilename("migration", ev.tokenSymbol || ev.tokenAddress, ev.detectedAt)
-      );
+      openCardPreview({
+        svg: migrationShareCardSvg(ev),
+        filename: shareCardFilename("migration", ev.tokenSymbol || ev.tokenAddress, ev.detectedAt),
+        kind: "migration",
+        label: ev.tokenSymbol || ev.tokenAddress,
+        trigger: btn,
+      });
     });
   });
   document.querySelectorAll("[data-share-recap]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const digest = feed?.insights?.digest;
       if (!digest) return;
-      downloadCard(
-        recapShareCardSvg(digest, feed.events ?? []),
-        shareCardFilename("recap", "solana-liquidity", digest.asOf)
-      );
+      openCardPreview({
+        svg: recapShareCardSvg(digest, feed.events ?? []),
+        filename: shareCardFilename("recap", "solana-liquidity", digest.asOf),
+        kind: "recap",
+        label: null,
+        trigger: btn,
+      });
     });
   });
   document.querySelectorAll("[data-csv='recap']").forEach((btn) => {

@@ -51,13 +51,13 @@ test("no external font or asset dependencies on the page", async () => {
   }
 });
 
-test("backdrop blur is header-only on wider screens", async () => {
+test("backdrop blur is confined to header and card modal", async () => {
   const css = await read("public/styles.css");
   const blurRules = [...css.matchAll(/([^{}]+)\{[^{}]*backdrop-filter[^{}]*\}/g)]
     .map((m) => m[1].trim());
   assert.ok(blurRules.length > 0, "header blur present");
   for (const selector of blurRules) {
-    assert.match(selector, /site-header|statusbar/, `blur confined, got: ${selector}`);
+    assert.match(selector, /site-header|statusbar|card-modal-backdrop/, `blur confined, got: ${selector}`);
   }
   assert.match(css, /@media \(min-width: 761px\) \{[^}]*\.site-header \{[^}]*backdrop-filter/s);
 });
