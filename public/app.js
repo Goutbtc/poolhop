@@ -139,24 +139,24 @@ function alluvialSvg(flow) {
   // the exact figures never depend on judging thickness alone.
   const totalWeight = [...left.values()].reduce((s, v) => s + v, 0) || 1;
   const maxWeight = Math.max(...edges.map(weight), 1);
-  const scale = Math.min(190 / totalWeight, 78 / maxWeight);
+  const scale = Math.min(150 / totalWeight, 56 / maxWeight);
   const edgeH = new Map(edges.map((e) => [e, Math.max(12, weight(e) * scale)]));
   const layout = (map, key) => {
     const nodes = new Map();
     for (const [name, value] of [...map.entries()].sort((a, b) => b[1] - a[1])) {
       const hs = edges.filter((e) => e[key] === name).map((e) => edgeH.get(e));
       const h = hs.reduce((s, v) => s + v, 0) + Math.max(0, hs.length - 1) * 2;
-      nodes.set(name, { y: 0, h: Math.max(24, h), value, cursor: 0 });
+      nodes.set(name, { y: 0, h: Math.max(22, h), value, cursor: 0 });
     }
     const totalH = [...nodes.values()].reduce((s, n) => s + n.h, 0)
-      + Math.max(0, nodes.size - 1) * 26;
-    let y = Math.max(18, (240 - totalH) / 2);
-    for (const n of nodes.values()) { n.y = y; n.cursor = y; y += n.h + 26; }
+      + Math.max(0, nodes.size - 1) * 16;
+    let y = 12;
+    for (const n of nodes.values()) { n.y = y; n.cursor = y; y += n.h + 16; }
     return { nodes, totalH };
   };
   const { nodes: L, totalH: leftH } = layout(left, "from");
   const { nodes: R, totalH: rightH } = layout(right, "to");
-  const H = Math.max(240, Math.max(leftH, rightH) + 36);
+  const H = Math.max(leftH, rightH) + 24;
   let ribbons = "", labels = "";
   for (const e of edges) {
     const l = L.get(e.from), r = R.get(e.to);
@@ -183,9 +183,7 @@ function alluvialSvg(flow) {
   const routes = edges.length;
   return `<figure class="flow-figure">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="DEX to DEX liquidity flow diagram" class="flow-svg">${ribbons}${labels}</svg>
-    <figcaption>${routes} route${routes === 1 ? "" : "s"} detected so far${routes === 1 ? " — more appear as captures build up" : ""}.
-    Thicker ribbon means ${useReserve ? "more reserve moved in detected events" : "more detected events (reserve unknown)"}.
-    ${flow.singleSidedEvents} single-sided add/remove event(s) had no detected route, so they are not drawn as routes.</figcaption></figure>`;
+    <figcaption>${routes} route${routes === 1 ? "" : "s"} detected · thicker = ${useReserve ? "more reserve moved" : "more events (reserve unknown)"} · ${flow.singleSidedEvents} single-sided event(s) not drawn as routes</figcaption></figure>`;
 }
 
 // Marimekko strip: segment width = DEX share of tracked reserve; each
@@ -239,14 +237,18 @@ function digestStrip() {
 function flowPanel() {
   const ins = feed?.insights;
   if (!ins || ins.digest.status !== "live") return "";
-  const body = ins.flow.edges.length
-    ? alluvialSvg(ins.flow)
-    : `<p class="board-note">No DEX-to-DEX move has been detected yet. This diagram is drawn only from detected events, so it stays empty until a graduation or a new pool on another DEX is captured. So far there have been ${ins.flow.singleSidedEvents} single-sided event(s), and those are not drawn as routes.</p>`;
+  const routes = ins.flow.edges.length;
+  if (!routes) {
+    return `<section class="highlight-panel flow-panel is-empty" aria-label="Where liquidity moved">
+      <div class="highlight-head"><p class="eyebrow">Where liquidity moved</p>
+      <span class="highlight-chip">0 routes</span></div>
+      <p class="flow-empty">No DEX-to-DEX move detected yet — ribbons appear here once a graduation or new pool on another DEX is captured. <span>${ins.flow.singleSidedEvents} single-sided event(s) not drawn as routes.</span></p>
+    </section>`;
+  }
   return `<section class="highlight-panel flow-panel" aria-label="Where liquidity moved">
-    <p class="eyebrow">Where liquidity moved</p>
-    <h2>Ribbons show liquidity flowing from one DEX to another.</h2>
-    <p class="board-note">Thicker ribbon means more money moved. Every ribbon comes from a detected event below, with the pool linked as evidence.</p>
-    ${body}
+    <div class="highlight-head"><p class="eyebrow">Where liquidity moved</p>
+    <span class="highlight-chip">${routes} route${routes === 1 ? "" : "s"}</span></div>
+    ${alluvialSvg(ins.flow)}
   </section>`;
 }
 
@@ -257,26 +259,31 @@ function recapPanel() {
   if (!d || d.status !== "live") return "";
   const hop = d.biggestMoveToday;
   const hopLine = hop
-    ? `Biggest hop today: <strong>${esc(hop.tokenSymbol ?? "token")}</strong>${hop.fromDex && hop.toDex ? ` ${esc(hop.fromDex)} → ${esc(hop.toDex)}` : ""}${hop.amountUsd != null ? ` · ${esc(formatUsd(hop.amountUsd))}` : ""}`
+    ? `Biggest hop: <strong>${esc(hop.tokenSymbol ?? "token")}</strong>${hop.fromDex && hop.toDex ? ` ${esc(hop.fromDex)} → ${esc(hop.toDex)}` : ""}${hop.amountUsd != null ? ` · ${esc(formatUsd(hop.amountUsd))}` : ""}`
     : d.baselineOnly
-      ? "First snapshot taken. Detected moves will show from the next capture."
-      : "No moves detected yet today, so there is no biggest hop to show.";
+      ? "First snapshot taken — moves show from the next capture."
+      : "No moves detected yet today.";
+  const moves = d.eventsToday ?? d.eventsDetected;
   return `<section class="highlight-panel recap-panel" aria-label="Today in Solana liquidity">
-    <p class="eyebrow">Daily recap · made to be reposted</p>
+    <div class="highlight-head"><p class="eyebrow">Daily recap</p>
+    <span class="highlight-chip">${esc(formatAsOfWat(d.asOf))}</span></div>
     <div class="recap-card">
       <h2>Today in Solana liquidity</h2>
-      <p class="recap-date">${esc(formatAsOfWat(d.asOf))}</p>
-      <p class="recap-line"><strong>${esc(formatUsd(d.trackedReserveUsd) ?? "—")}</strong> tracked reserve · ${d.poolCount} pools · ${d.dexCount} DEXes</p>
-      <p class="recap-line">${d.eventsToday ?? d.eventsDetected} migration${(d.eventsToday ?? d.eventsDetected) === 1 ? "" : "s"} detected today</p>
+      <div class="recap-metrics">
+        <p><strong>${esc(formatUsd(d.trackedReserveUsd) ?? "—")}</strong><span>tracked reserve</span></p>
+        <p><strong>${d.poolCount} · ${d.dexCount}</strong><span>pools · DEXes</span></p>
+        <p><strong>${moves}</strong><span>migration${moves === 1 ? "" : "s"} today</span></p>
+        <p><strong>${d.zombieShare != null ? pct(d.zombieShare) : "—"}</strong><span>zombie share</span></p>
+      </div>
       <p class="recap-line">${hopLine}</p>
-      <p class="recap-line">Zombie liquidity: ${d.zombieShare != null ? pct(d.zombieShare) : "—"} of classified reserve</p>
-      <p class="recap-credit">PoolHop · Data: CoinGecko API</p>
+      <div class="recap-foot">
+        <span class="recap-credit">PoolHop · Data: CoinGecko API</span>
+        <span class="recap-actions">
+          <button type="button" class="share-btn share-btn-small" data-share-recap>PNG</button>
+          <button type="button" class="share-btn share-btn-small" data-csv="recap">CSV</button>
+        </span>
+      </div>
     </div>
-    <div class="recap-actions">
-      <button type="button" class="share-btn" data-share-recap>Download recap card (PNG)</button>
-      <button type="button" class="share-btn" data-csv="recap">Download recap (CSV)</button>
-    </div>
-    <p class="board-note">One shareable image summarising the day, plus the same numbers as CSV for writers.</p>
   </section>`;
 }
 
