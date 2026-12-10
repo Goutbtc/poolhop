@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   migrationShareCardSvg,
   healthShareCardSvg,
+  recapShareCardSvg,
   shareCardFilename,
   formatUsd,
 } from "../src/lib/sharecard.mjs";
@@ -103,4 +104,15 @@ test("filename is dated and slugged; formatUsd never invents a value", () => {
   assert.equal(formatUsd(null), null);
   assert.equal(formatUsd(Number.NaN), null);
   assert.equal(formatUsd(2_500_000), "$2.50M");
+});
+
+test("recap card says plainly when nothing moved today", () => {
+  const svg = recapShareCardSvg({
+    status: "live", asOf: "2026-12-10T11:00:00Z", trackedReserveUsd: 118_000_000,
+    poolCount: 287, dexCount: 13, zombieShare: 0, eventsDetected: 3,
+    eventsToday: 0, biggestMoveToday: null, baselineOnly: false, newPools24h: 157,
+  }, []);
+  assert.match(svg, /Detected moves today: none yet/);
+  assert.match(svg, /No biggest hop to show/);
+  assert.match(svg, /Data: CoinGecko API/);
 });

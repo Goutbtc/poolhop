@@ -35,6 +35,9 @@ export function liquidityDigest(snapshots, events = []) {
   const volume24hUsd = pools.some((p) => isNum(p.volume24hUsd))
     ? pools.reduce((s, p) => s + (p.volume24hUsd ?? 0), 0)
     : null;
+  const txns24h = pools.some((p) => isNum(p.txns24h))
+    ? pools.reduce((s, p) => s + (p.txns24h ?? 0), 0)
+    : null;
   const dexes = new Set(pools.map((p) => p.dex));
   const tokens = new Set(pools.map((p) => p.tokenAddress));
   const capturedMs = Date.parse(current.capturedAt);
@@ -44,9 +47,31 @@ export function liquidityDigest(snapshots, events = []) {
   const zombie = zombieLiquidity(sorted);
   const byKind = {};
   for (const ev of events ?? []) byKind[ev.kind] = (byKind[ev.kind] ?? 0) + 1;
-  const biggestMove = [...(events ?? [])]
+  const biggestOf = (list) => [...list]
     .filter((ev) => isNum(ev.amountUsd) || isNum(ev.reserveUsd))
     .sort((a, b) => (b.amountUsd ?? b.reserveUsd) - (a.amountUsd ?? a.reserveUsd))[0] ?? null;
+  const biggestMove = biggestOf(events ?? []);
+  // "Today" is the WAT calendar day of the latest snapshot, so the daily
+  // recap never credits yesterday's moves to today.
+  const watDay = (iso) => {
+    const t = Date.parse(iso ?? "");
+    if (Number.isNaN(t)) return null;
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Lagos", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date(t));
+  };
+  const todayKey = watDay(current.capturedAt);
+  const todayEvents = (events ?? []).filter((ev) => watDay(ev.detectedAt ?? ev.eventAt) === todayKey);
+  const biggestMoveToday = biggestOf(todayEvents);
+  const moveShape = (move) => move ? {
+    kind: move.kind,
+    tokenSymbol: move.tokenSymbol ?? null,
+    tokenAddress: move.tokenAddress,
+    fromDex: move.fromDex ?? null,
+    toDex: move.toDex ?? null,
+    amountUsd: move.amountUsd ?? move.reserveUsd ?? null,
+    detectedAt: move.detectedAt,
+  } : null;
 
   return {
     status: "live",
@@ -60,21 +85,14 @@ export function liquidityDigest(snapshots, events = []) {
     trackedReserveUsd: known.length ? trackedReserveUsd : null,
     knownReservePools: known.length,
     volume24hUsd,
+    txns24h,
     newPools24h,
     zombieShare: zombie.zombieShare,
     eventsDetected: (events ?? []).length,
+    eventsToday: todayEvents.length,
     eventsByKind: byKind,
-    biggestMove: biggestMove
-      ? {
-          kind: biggestMove.kind,
-          tokenSymbol: biggestMove.tokenSymbol ?? null,
-          tokenAddress: biggestMove.tokenAddress,
-          fromDex: biggestMove.fromDex ?? null,
-          toDex: biggestMove.toDex ?? null,
-          amountUsd: biggestMove.amountUsd ?? biggestMove.reserveUsd ?? null,
-          detectedAt: biggestMove.detectedAt,
-        }
-      : null,
+    biggestMove: moveShape(biggestMove),
+    biggestMoveToday: moveShape(biggestMoveToday),
   };
 }
 
@@ -121,7 +139,7 @@ export function dexFlow(events = []) {
 // shells don't top the list; threshold published in Methodology).
 export const FRAGMENTATION_MIN_RESERVE_USD = 25_000;
 
-export function fragmentationBoard(snapshots, limit = 8) {
+export function fragmentationBoard(snapshots, limit = 12) {
   const { current } = latest(snapshots);
   if (!current) return { status: "waiting-for-live-data", asOf: null, tokens: [] };
   const byToken = new Map();
@@ -137,10 +155,24 @@ export function fragmentationBoard(snapshots, limit = 8) {
     if (total < FRAGMENTATION_MIN_RESERVE_USD) continue;
     const frag = fragmentationOf(pools, total);
     if (frag.effectivePools == null) continue;
+    const top = [...pools].sort((a, b) => (b.reserveUsd ?? -1) - (a.reserveUsd ?? -1))[0];
+    const sum = (key) => pools.some((p) => isNum(p[key]))
+      ? pools.reduce((s, p) => s + (p[key] ?? 0), 0) : null;
     tokens.push({
       tokenAddress,
-      tokenSymbol: pools[0].tokenSymbol ?? null,
+      tokenSymbol: top.tokenSymbol ?? pools[0].tokenSymbol ?? null,
+      quoteSymbol: top.quoteSymbol ?? null,
+      poolName: top.poolName ?? null,
       totalReserveUsd: total,
+      volume24hUsd: sum("volume24hUsd"),
+      txns24h: sum("txns24h"),
+      priceUsd: top.priceUsd ?? null,
+      priceChangePct: top.priceChangePct ?? null,
+      fdvUsd: top.fdvUsd ?? null,
+      marketCapUsd: top.marketCapUsd ?? null,
+      topPoolDex: top.dex,
+      topPoolAddress: top.address,
+      topPoolCreatedAt: top.createdAt ?? null,
       ...frag,
       dexes: [...new Set(pools.map((p) => p.dex))],
     });
@@ -157,7 +189,7 @@ export function fragmentationBoard(snapshots, limit = 8) {
 // Graduation watch: launchpad pools in the latest snapshot, ranked by
 // reserve — the tokens closest to (or freshest from) moving house. This is
 // an observation list, not a prediction: reserve/volume/age as captured.
-export function graduationWatch(snapshots, limit = 8) {
+export function graduationWatch(snapshots, limit = 12) {
   const { current } = latest(snapshots);
   if (!current) return { status: "waiting-for-live-data", asOf: null, pools: [] };
   const capturedMs = Date.parse(current.capturedAt);
@@ -166,10 +198,19 @@ export function graduationWatch(snapshots, limit = 8) {
     .map((p) => ({
       tokenAddress: p.tokenAddress,
       tokenSymbol: p.tokenSymbol ?? null,
+      quoteSymbol: p.quoteSymbol ?? null,
+      poolName: p.poolName ?? null,
       dex: p.dex,
       poolAddress: p.address,
       reserveUsd: p.reserveUsd ?? null,
       volume24hUsd: p.volume24hUsd ?? null,
+      volume1hUsd: p.volume1hUsd ?? null,
+      txns24h: p.txns24h ?? null,
+      uniqueTraders24h: p.uniqueTraders24h ?? null,
+      priceUsd: p.priceUsd ?? null,
+      priceChangePct: p.priceChangePct ?? null,
+      fdvUsd: p.fdvUsd ?? null,
+      marketCapUsd: p.marketCapUsd ?? null,
       createdAt: p.createdAt ?? null,
       ageHours: p.createdAt ? Math.max(0, (capturedMs - Date.parse(p.createdAt)) / 3600e3) : null,
       explorerUrl: `https://solscan.io/account/${p.address}`,
@@ -209,12 +250,57 @@ export function snapshotSeries(snapshots) {
   return { reserve, zombie, dexShare };
 }
 
+// Market board: the tracked pools as a dense ranked table, DexScreener
+// style, from the latest snapshot only. Cohort tags (top/trending/new)
+// come from capture provenance, so the Trending/New pills filter on how
+// CoinGecko itself surfaced the pool — never on an invented score.
+export function marketBoard(snapshots) {
+  const { current } = latest(snapshots);
+  if (!current) return { status: "waiting-for-live-data", asOf: null, pools: [] };
+  const capturedMs = Date.parse(current.capturedAt);
+  const pools = (current.pools ?? []).map((p) => ({
+    poolAddress: p.address,
+    tokenAddress: p.tokenAddress,
+    tokenSymbol: p.tokenSymbol ?? null,
+    quoteSymbol: p.quoteSymbol ?? null,
+    poolName: p.poolName ?? null,
+    dex: p.dex,
+    cohorts: p.sourceCohorts ?? [],
+    reserveUsd: p.reserveUsd ?? null,
+    volume24hUsd: p.volume24hUsd ?? null,
+    volume1hUsd: p.volume1hUsd ?? null,
+    volume6hUsd: p.volume6hUsd ?? null,
+    txns24h: p.txns24h ?? null,
+    txns1h: p.txns1h ?? null,
+    uniqueTraders24h: p.uniqueTraders24h ?? null,
+    priceUsd: p.priceUsd ?? null,
+    priceChangePct: p.priceChangePct ?? null,
+    fdvUsd: p.fdvUsd ?? null,
+    marketCapUsd: p.marketCapUsd ?? null,
+    createdAt: p.createdAt ?? null,
+    ageHours: p.createdAt ? Math.max(0, (capturedMs - Date.parse(p.createdAt)) / 3600e3) : null,
+    explorerUrl: `https://solscan.io/account/${p.address}`,
+  }));
+  const sum = (key) => pools.some((p) => isNum(p[key]))
+    ? pools.reduce((s, p) => s + (p[key] ?? 0), 0) : null;
+  return {
+    status: pools.length ? "live" : "insufficient-data",
+    asOf: current.capturedAt,
+    cohort: current.cohort ?? null,
+    poolCount: pools.length,
+    volume24hUsd: sum("volume24hUsd"),
+    txns24h: sum("txns24h"),
+    pools,
+  };
+}
+
 export function computeInsights(snapshots, events = []) {
   return {
     digest: liquidityDigest(snapshots, events),
     flow: dexFlow(events),
     fragmentation: fragmentationBoard(snapshots),
     graduationWatch: graduationWatch(snapshots),
+    market: marketBoard(snapshots),
     series: snapshotSeries(snapshots),
   };
 }

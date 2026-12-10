@@ -14,8 +14,10 @@ const poolItem = (address, dex, reserve) => ({
     fdv_usd: "1000000",
     market_cap_usd: null,
     reserve_in_usd: String(reserve),
-    volume_usd: { h24: "5000" },
-    transactions: { h24: { buys: 10, sells: 6, buyers: 8, sellers: 5 } },
+    volume_usd: { h24: "5000", h1: "300", h6: "1800" },
+    base_token_price_usd: "0.00123",
+    price_change_percentage: { m5: "1.5", h1: "-2.5", h6: "10", h24: "25.5" },
+    transactions: { h24: { buys: 10, sells: 6, buyers: 8, sellers: 5, unique_traders: 11 }, h1: { buys: 2, sells: 1 } },
   },
   relationships: {
     base_token: { data: { id: "solana_TokenAddr111", type: "token" } },
@@ -33,6 +35,12 @@ test("poolFromApi maps verified fields, unknowns stay null", () => {
   assert.equal(p.reserveUsd, 42000);
   assert.equal(p.volume24hUsd, 5000);
   assert.equal(p.txns24h, 16);
+  assert.equal(p.quoteSymbol, "SOL");
+  assert.equal(p.priceUsd, 0.00123);
+  assert.deepEqual(p.priceChangePct, { m5: 1.5, h1: -2.5, h6: 10, h24: 25.5 });
+  assert.equal(p.volume1hUsd, 300);
+  assert.equal(p.txns1h, 3);
+  assert.equal(p.uniqueTraders24h, 11);
   assert.equal(p.marketCapUsd, null);
   assert.equal(p.launchpad, null);
   assert.deepEqual(p.sourceCohorts, ["top"]);

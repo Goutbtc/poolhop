@@ -12,11 +12,26 @@ import {
   formatAsOfWat,
 } from "/lib/sharecard.mjs";
 import { chartGeometry, formatPrice } from "/lib/ohlcv.mjs";
+import {
+  eventKey, diffNewEvents, medianIntervalMinutes, nextCapture,
+  formatCountdown, formatUpdatedAgo, pollDelayMs,
+  DEFAULT_CAPTURE_INTERVAL_MINUTES,
+} from "/lib/live.mjs";
 
 const app = document.getElementById("app");
 let status = { connected: false, state: "waiting-for-key", latestSnapshotAt: null };
 let feed = null; // /api/feed payload, null until loaded
 let boards = null; // /api/boards payload, null until loaded
+// Live auto-update state. Numbers only change when a poll brings real
+// new data; the countdown is an estimate from the capture interval.
+let lastPollOkAt = null; // ms epoch of last successful poll
+let pollFailures = 0;
+let pollTimer = null;
+let seenEventKeys = null; // null until first feed load
+let freshEventKeys = new Set(); // events first seen on the latest poll
+let captureIntervalMinutes = DEFAULT_CAPTURE_INTERVAL_MINUTES;
+let dataChangedOnLastPoll = false;
+let currentRoute = null;
 
 const esc = (v) =>
   String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;")
@@ -30,6 +45,61 @@ const signedPp = (pp) => {
   const cls = rounded > 0 ? "pos" : rounded < 0 ? "neg" : "";
   return `<span class="${cls}">${rounded > 0 ? "+" : ""}${rounded.toFixed(1)} pp</span>`;
 };
+
+// --- Dense market-table craft (DexScreener-style, PoolHop data) ---
+// DEX badge: short truthful label for the venue, colour from the dex id.
+const DEX_BADGES = {
+  "pump-fun": "PUMP", "pumpswap": "SWAP", "raydium": "RAY", "raydium-clmm": "CLMM",
+  "orca": "ORCA", "meteora": "MET", "meteora-dlmm-pro": "DLMM", "meteora-damm-v2": "DAMM",
+  "meteora-dbc": "DBC", "pancakeswap-v3-solana": "CAKE", "letsbonk": "BONK",
+  "moonshot": "MOON", "boop-fun": "BOOP", "believe": "BLV", "launchlab": "LAB",
+  "byreal": "BYR", "manifest": "MNF", "stonkfun": "STNK", "humidifi": "HUM",
+};
+const dexBadge = (dex) => {
+  const label = DEX_BADGES[dex] ?? (String(dex ?? "?").replace(/[^a-z0-9]/gi, "").slice(0, 4).toUpperCase() || "?");
+  return `<span class="dex-badge" style="--badge:${dexColor(dex)}" title="${esc(dex)}">${esc(label)}</span>`;
+};
+// Token avatar: initials chip, deterministic colour from the address.
+// Never a hotlinked or invented logo.
+const AVATAR_COLORS = ["#134e4a", "#1e3a5f", "#3b2f5e", "#5e2f3b", "#2f5e3a", "#5e4a1e", "#1e4a5e", "#4a1e5e"];
+const avatarChip = (symbol, address) => {
+  const seed = String(address ?? symbol ?? "?");
+  const hash = [...seed].reduce((s, c) => (s * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const initials = String(symbol ?? "?").replace(/[^a-z0-9]/gi, "").slice(0, 2).toUpperCase() || "?";
+  return `<span class="avatar-chip" style="background:${AVATAR_COLORS[hash % AVATAR_COLORS.length]}" aria-hidden="true">${esc(initials)}</span>`;
+};
+// "SYMBOL / QUOTE" + secondary line (name, address, or note).
+const pairCell = ({ symbol, quote, sub, address }) => `
+  <span class="pair-cell">${avatarChip(symbol, address)}
+    <span class="pair-text"><span class="pair-main">${esc(symbol ?? "—")}${quote ? ` <span class="pair-quote">/ ${esc(quote)}</span>` : ""}</span>
+    ${sub ? `<span class="pair-sub">${esc(sub)}</span>` : ""}</span></span>`;
+const compactInt = (n) => typeof n === "number"
+  ? n.toLocaleString("en-US", { notation: n >= 100000 ? "compact" : "standard", maximumFractionDigits: 1 })
+  : "—";
+const ageLabel = (hours) => {
+  if (typeof hours !== "number") return "—";
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))}m`;
+  if (hours < 48) return `${Math.round(hours)}h`;
+  if (hours < 24 * 60) return `${Math.round(hours / 24)}d`;
+  return `${(hours / (24 * 30.4)).toFixed(1)}mo`;
+};
+const ageFromIso = (iso, asOfIso) => {
+  const t = Date.parse(iso ?? ""), ref = Date.parse(asOfIso ?? "") || Date.now();
+  return Number.isNaN(t) ? "—" : ageLabel(Math.max(0, (ref - t) / 3600e3));
+};
+const signedPct = (v) => {
+  if (typeof v !== "number") return `<span class="muted">—</span>`;
+  const cls = v > 0 ? "pos" : v < 0 ? "neg" : "";
+  const shown = Math.abs(v) >= 1000 ? v.toLocaleString("en-US", { maximumFractionDigits: 0 }) : v.toFixed(2);
+  return `<span class="${cls}">${v > 0 ? "+" : ""}${shown}%</span>`;
+};
+const usdCell = (v) => esc(formatUsd(v) ?? "—");
+// MCAP falls back to FDV when market cap is missing or reported as 0.
+const mcapCell = (mcap, fdv) => usdCell(typeof mcap === "number" && mcap > 0 ? mcap : fdv);
+// Quote symbol: mapped field on new captures, pool name on older ones.
+const quoteOf = (row) => row.quoteSymbol
+  ?? (row.poolName?.includes(" / ") ? row.poolName.split(" / ").slice(1).join(" / ").trim().split(/\s+/)[0] : null);
+const priceCell = (v) => typeof v === "number" ? esc(formatPrice(v)) : "—";
 
 // --- Own SVG visuals (no libraries): sparkline, alluvial flow, marimekko ---
 const DEX_COLORS = ["#2dd4bf", "#5b8def", "#a78bfa", "#38bdf8", "#34d399", "#e879a6", "#94a3b8", "#818cf8", "#2a9d8f", "#c084fc"];
@@ -62,46 +132,60 @@ function alluvialSvg(flow) {
     left.set(e.from, (left.get(e.from) ?? 0) + weight(e));
     right.set(e.to, (right.get(e.to) ?? 0) + weight(e));
   }
-  const W = 720, H = Math.max(180, Math.max(left.size, right.size) * 52 + 30);
-  // Cap the drawn height so a single detected route reads as a ribbon,
-  // not a filled panel; ribbons scale up as more routes are detected.
-  const usable = Math.min(H - 28, Math.max(72, Math.max(left.size, right.size) * 56));
-  const layout = (map) => {
-    const total = [...map.values()].reduce((s, v) => s + v, 0) || 1;
-    let y = (H - usable) / 2;
+  const W = 680;
+  // Ribbon thickness grows with reserve moved, capped per ribbon so one
+  // dominant route reads as a thick ribbon, not a filled block. A floor
+  // keeps small routes visible. Amounts are printed on both sides, so
+  // the exact figures never depend on judging thickness alone.
+  const totalWeight = [...left.values()].reduce((s, v) => s + v, 0) || 1;
+  const maxWeight = Math.max(...edges.map(weight), 1);
+  const scale = Math.min(190 / totalWeight, 78 / maxWeight);
+  const edgeH = new Map(edges.map((e) => [e, Math.max(12, weight(e) * scale)]));
+  const layout = (map, key) => {
     const nodes = new Map();
     for (const [name, value] of [...map.entries()].sort((a, b) => b[1] - a[1])) {
-      const h = Math.max(16, (value / total) * usable - 8);
-      nodes.set(name, { y, h, value, cursor: y });
-      y += h + 8;
+      const hs = edges.filter((e) => e[key] === name).map((e) => edgeH.get(e));
+      const h = hs.reduce((s, v) => s + v, 0) + Math.max(0, hs.length - 1) * 2;
+      nodes.set(name, { y: 0, h: Math.max(24, h), value, cursor: 0 });
     }
-    return nodes;
+    const totalH = [...nodes.values()].reduce((s, n) => s + n.h, 0)
+      + Math.max(0, nodes.size - 1) * 26;
+    let y = Math.max(18, (240 - totalH) / 2);
+    for (const n of nodes.values()) { n.y = y; n.cursor = y; y += n.h + 26; }
+    return { nodes, totalH };
   };
-  const L = layout(left), R = layout(right);
-  const totalWeight = [...left.values()].reduce((s, v) => s + v, 0) || 1;
+  const { nodes: L, totalH: leftH } = layout(left, "from");
+  const { nodes: R, totalH: rightH } = layout(right, "to");
+  const H = Math.max(240, Math.max(leftH, rightH) + 36);
   let ribbons = "", labels = "";
   for (const e of edges) {
     const l = L.get(e.from), r = R.get(e.to);
-    const lh = Math.max(3, (weight(e) / totalWeight) * usable - 2);
-    const rh = lh;
-    const x1 = 190, x2 = W - 190;
-    ribbons += `<path d="M ${x1} ${l.cursor} C ${x1 + 130} ${l.cursor}, ${x2 - 130} ${r.cursor}, ${x2} ${r.cursor}
-      L ${x2} ${r.cursor + rh} C ${x2 - 130} ${r.cursor + rh}, ${x1 + 130} ${l.cursor + lh}, ${x1} ${l.cursor + lh} Z"
-      fill="${dexColor(e.to)}" opacity="0.45"><title>${esc(e.from)} → ${esc(e.to)}: ${e.events} event(s)${typeof e.reserveUsd === "number" ? `, ${esc(formatUsd(e.reserveUsd))}` : ""}</title></path>`;
-    l.cursor += lh + 1; r.cursor += rh + 1;
+    const lh = edgeH.get(e);
+    const x1 = 164, x2 = W - 164;
+    ribbons += `<path d="M ${x1} ${l.cursor} C ${x1 + 110} ${l.cursor}, ${x2 - 110} ${r.cursor}, ${x2} ${r.cursor}
+      L ${x2} ${r.cursor + lh} C ${x2 - 110} ${r.cursor + lh}, ${x1 + 110} ${l.cursor + lh}, ${x1} ${l.cursor + lh} Z"
+      fill="${dexColor(e.to)}" opacity="0.82"><title>${esc(e.from)} → ${esc(e.to)}: ${e.events} event(s)${typeof e.reserveUsd === "number" ? `, ${esc(formatUsd(e.reserveUsd))}` : ""}</title></path>`;
+    l.cursor += lh + 2; r.cursor += lh + 2;
   }
+  const nodeAmount = (n) => useReserve
+    ? formatUsd(n.value) ?? ""
+    : `${n.value} event${n.value === 1 ? "" : "s"}`;
   for (const [name, n] of L) {
-    labels += `<rect x="178" y="${n.y}" width="12" height="${n.h}" fill="${dexColor(name)}"/>
-      <text x="168" y="${n.y + n.h / 2 + 4}" text-anchor="end" class="svg-label">${esc(name)}</text>`;
+    labels += `<rect x="150" y="${n.y}" width="14" height="${n.h}" fill="${dexColor(name)}"/>
+      <text x="140" y="${n.y + n.h / 2}" text-anchor="end" class="flow-label">${esc(name)}</text>
+      <text x="140" y="${n.y + n.h / 2 + 17}" text-anchor="end" class="flow-amount">${esc(nodeAmount(n))}</text>`;
   }
   for (const [name, n] of R) {
-    labels += `<rect x="${W - 190}" y="${n.y}" width="12" height="${n.h}" fill="${dexColor(name)}"/>
-      <text x="${W - 168}" y="${n.y + n.h / 2 + 4}" class="svg-label">${esc(name)}</text>`;
+    labels += `<rect x="${W - 164}" y="${n.y}" width="14" height="${n.h}" fill="${dexColor(name)}"/>
+      <text x="${W - 140}" y="${n.y + n.h / 2}" class="flow-label">${esc(name)}</text>
+      <text x="${W - 140}" y="${n.y + n.h / 2 + 17}" class="flow-amount">${esc(nodeAmount(n))}</text>`;
   }
+  const routes = edges.length;
   return `<figure class="flow-figure">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="DEX to DEX liquidity flow diagram" class="flow-svg">${ribbons}${labels}</svg>
-    <figcaption>Thicker ribbon means ${useReserve ? "more reserve moved in detected events" : "more detected events (reserve unknown)"}.
-    ${flow.singleSidedEvents} single-sided add/remove event(s) had no detected route, so they are not drawn.</figcaption></figure>`;
+    <figcaption>${routes} route${routes === 1 ? "" : "s"} detected so far${routes === 1 ? " — more appear as captures build up" : ""}.
+    Thicker ribbon means ${useReserve ? "more reserve moved in detected events" : "more detected events (reserve unknown)"}.
+    ${flow.singleSidedEvents} single-sided add/remove event(s) had no detected route, so they are not drawn as routes.</figcaption></figure>`;
 }
 
 // Marimekko strip: segment width = DEX share of tracked reserve; each
@@ -150,31 +234,179 @@ function digestStrip() {
   </section>`;
 }
 
+// Signature panel: where liquidity moved, right under the digest so it
+// cannot be missed. Only detected routed events are drawn.
+function flowPanel() {
+  const ins = feed?.insights;
+  if (!ins || ins.digest.status !== "live") return "";
+  const body = ins.flow.edges.length
+    ? alluvialSvg(ins.flow)
+    : `<p class="board-note">No DEX-to-DEX move has been detected yet. This diagram is drawn only from detected events, so it stays empty until a graduation or a new pool on another DEX is captured. So far there have been ${ins.flow.singleSidedEvents} single-sided event(s), and those are not drawn as routes.</p>`;
+  return `<section class="highlight-panel flow-panel" aria-label="Where liquidity moved">
+    <p class="eyebrow">Where liquidity moved</p>
+    <h2>Ribbons show liquidity flowing from one DEX to another.</h2>
+    <p class="board-note">Thicker ribbon means more money moved. Every ribbon comes from a detected event below, with the pool linked as evidence.</p>
+    ${body}
+  </section>`;
+}
+
+// Daily recap preview on the feed home, built from the same digest the
+// downloadable card uses. Real numbers only; no biggest hop is invented.
+function recapPanel() {
+  const d = feed?.insights?.digest;
+  if (!d || d.status !== "live") return "";
+  const hop = d.biggestMoveToday;
+  const hopLine = hop
+    ? `Biggest hop today: <strong>${esc(hop.tokenSymbol ?? "token")}</strong>${hop.fromDex && hop.toDex ? ` ${esc(hop.fromDex)} → ${esc(hop.toDex)}` : ""}${hop.amountUsd != null ? ` · ${esc(formatUsd(hop.amountUsd))}` : ""}`
+    : d.baselineOnly
+      ? "First snapshot taken. Detected moves will show from the next capture."
+      : "No moves detected yet today, so there is no biggest hop to show.";
+  return `<section class="highlight-panel recap-panel" aria-label="Today in Solana liquidity">
+    <p class="eyebrow">Daily recap · made to be reposted</p>
+    <div class="recap-card">
+      <h2>Today in Solana liquidity</h2>
+      <p class="recap-date">${esc(formatAsOfWat(d.asOf))}</p>
+      <p class="recap-line"><strong>${esc(formatUsd(d.trackedReserveUsd) ?? "—")}</strong> tracked reserve · ${d.poolCount} pools · ${d.dexCount} DEXes</p>
+      <p class="recap-line">${d.eventsToday ?? d.eventsDetected} migration${(d.eventsToday ?? d.eventsDetected) === 1 ? "" : "s"} detected today</p>
+      <p class="recap-line">${hopLine}</p>
+      <p class="recap-line">Zombie liquidity: ${d.zombieShare != null ? pct(d.zombieShare) : "—"} of classified reserve</p>
+      <p class="recap-credit">PoolHop · Data: CoinGecko API</p>
+    </div>
+    <div class="recap-actions">
+      <button type="button" class="share-btn" data-share-recap>Download recap card (PNG)</button>
+      <button type="button" class="share-btn" data-csv="recap">Download recap (CSV)</button>
+    </div>
+    <p class="board-note">One shareable image summarising the day, plus the same numbers as CSV for writers.</p>
+  </section>`;
+}
+
+function feedHighlights() {
+  const flow = flowPanel();
+  const recap = recapPanel();
+  if (!flow && !recap) return "";
+  return `<div class="feed-highlights">${flow}${recap}</div>`;
+}
+
+// Dense ranked pool table with working filter/sort pills. Filters use
+// capture cohort provenance (trending/new as CoinGecko surfaced them);
+// sorts use real captured fields. Window columns (5m/1h/6h/24h change)
+// only show values the API actually returned for that pool.
+let marketMode = "trending"; // trending | new | reserve | volume | gainers
+let marketWindow = "h24"; // m5 | h1 | h6 | h24 (price-change column)
+const MARKET_MODES = [
+  ["trending", "Trending"], ["new", "New pools"],
+  ["reserve", "Largest reserve"], ["volume", "Most active"], ["gainers", "Top gainers"],
+];
+const MARKET_WINDOWS = [["m5", "5M"], ["h1", "1H"], ["h6", "6H"], ["h24", "24H"]];
+
+function marketRows() {
+  const pools = feed?.insights?.market?.pools ?? [];
+  const by = (key) => (a, b) => (b[key] ?? -Infinity) - (a[key] ?? -Infinity);
+  let rows;
+  if (marketMode === "trending") rows = pools.filter((p) => p.cohorts.includes("trending")).sort(by("volume24hUsd"));
+  else if (marketMode === "new") rows = pools.filter((p) => p.cohorts.includes("new"))
+    .sort((a, b) => Date.parse(b.createdAt ?? 0) - Date.parse(a.createdAt ?? 0));
+  else if (marketMode === "volume") rows = [...pools].sort(by("volume24hUsd"));
+  else if (marketMode === "gainers") rows = [...pools]
+    .filter((p) => typeof p.priceChangePct?.[marketWindow] === "number")
+    .sort((a, b) => b.priceChangePct[marketWindow] - a.priceChangePct[marketWindow]);
+  else rows = [...pools].sort(by("reserveUsd"));
+  return rows.slice(0, 25);
+}
+
+function marketBoardSection() {
+  const m = feed?.insights?.market;
+  if (!m || m.status !== "live" || !m.pools.length) return "";
+  const d = feed.insights.digest;
+  const statBox = (label, value) =>
+    `<div class="stat-box"><span class="stat-box-label">${esc(label)}</span><span class="stat-box-value">${esc(value)}</span></div>`;
+  const pills = MARKET_MODES.map(([mode, label]) =>
+    `<button type="button" class="pill${mode === marketMode ? " active" : ""}" data-market-mode="${mode}" aria-pressed="${mode === marketMode}">${label}</button>`).join("");
+  const windows = MARKET_WINDOWS.map(([w, label]) =>
+    `<button type="button" class="pill pill-window${w === marketWindow ? " active" : ""}" data-market-window="${w}" aria-pressed="${w === marketWindow}">${label}</button>`).join("");
+  const rows = marketRows().map((p, i) => `
+    <tr class="market-row" ${p.tokenAddress ? `data-trail-token="${esc(p.tokenAddress)}" tabindex="0" title="Open token trail"` : ""}>
+      <td class="rank-cell">#${i + 1}</td>
+      <td class="token-cell">${dexBadge(p.dex)}${pairCell({ symbol: p.tokenSymbol, quote: quoteOf(p), address: p.tokenAddress })}</td>
+      <td>${mcapCell(p.marketCapUsd, p.fdvUsd)}</td>
+      <td>${priceCell(p.priceUsd)}</td>
+      <td class="age-cell">${ageLabel(p.ageHours)}</td>
+      <td>${compactInt(p.txns24h)}</td>
+      <td>${usdCell(p.volume24hUsd)}</td>
+      <td>${compactInt(p.uniqueTraders24h)}</td>
+      <td>${usdCell(p.reserveUsd)}</td>
+      <td>${signedPct(p.priceChangePct?.[marketWindow])}</td>
+    </tr>`).join("");
+  return `
+  <section class="insight-block market-block">
+    <h2>Tracked pools · market board</h2>
+    <div class="stat-boxes">
+      ${statBox("24H VOLUME", formatUsd(m.volume24hUsd) ?? "—")}
+      ${statBox("24H TXNS", compactInt(m.txns24h))}
+      ${statBox("TRACKED RESERVE", formatUsd(d.trackedReserveUsd) ?? "—")}
+      ${statBox("POOLS · DEXES", `${d.poolCount} · ${d.dexCount}`)}
+    </div>
+    <div class="pill-bar" role="group" aria-label="Pool ranking">
+      ${pills}
+      <span class="pill-sep" aria-hidden="true"></span>
+      <span class="pill-group-label">Change</span>${windows}
+    </div>
+    <p class="board-note">Top 25 of ${m.poolCount} tracked pools, as of ${esc(formatAsOfWat(m.asOf))}.
+    Trending and New pools are the cohorts CoinGecko surfaced at capture time. MCAP falls back to FDV
+    where market cap is not reported. A dash means CoinGecko did not return that field for the pool.
+    Click a row to open the token's trail.</p>
+    <div class="table-wrap market-wrap"><table class="board market-table">
+      <thead><tr><th class="rank-cell">#</th><th class="token-cell">Token</th><th>MCAP</th><th>Price</th>
+      <th>Age</th><th>TXNS 24H</th><th>Volume 24H</th><th>Traders</th><th>Reserve</th>
+      <th>${esc(MARKET_WINDOWS.find(([w]) => w === marketWindow)[1])} %</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="10" class="empty-cell">No pools match this view in the latest snapshot.</td></tr>`}</tbody>
+    </table></div>
+  </section>`;
+}
+
 function insightsSections() {
   const ins = feed?.insights;
   if (!ins || ins.digest.status !== "live") return "";
-  const flowHtml = ins.flow.edges.length
-    ? alluvialSvg(ins.flow)
-    : `<p class="board-note">No DEX-to-DEX move has been detected yet. This diagram is drawn only from detected events, so it stays empty until a graduation or a new pool on another DEX is captured. So far there have been ${ins.flow.singleSidedEvents} single-sided event(s).</p>`;
-  const fragRows = ins.fragmentation.tokens.map((t) => `
-    <tr><td><a href="#/trail" data-trail-token="${esc(t.tokenAddress)}">${esc(t.tokenSymbol ?? t.tokenAddress.slice(0, 6))}</a></td>
-    <td>${esc(formatUsd(t.totalReserveUsd))}</td><td>${t.poolCount} pools · ${t.dexCount} DEXes</td>
-    <td>${t.effectivePools} effective</td><td>${pct(t.topPoolShare, 0)} in top pool</td><td>${esc(t.label)}</td></tr>`).join("");
-  const watchRows = ins.graduationWatch.pools.map((p) => `
-    <tr><td><a href="#/trail" data-trail-token="${esc(p.tokenAddress)}">${esc(p.tokenSymbol ?? p.tokenAddress.slice(0, 6))}</a></td>
-    <td>${esc(p.dex)}</td><td>${esc(formatUsd(p.reserveUsd) ?? "unknown")}</td>
-    <td>${esc(formatUsd(p.volume24hUsd) ?? "unknown")}</td>
-    <td>${p.ageHours != null ? `${p.ageHours < 1 ? `${Math.round(p.ageHours * 60)}m` : `${p.ageHours.toFixed(1)}h`} old` : "age unknown"}</td>
-    <td><a href="${esc(p.explorerUrl)}" target="_blank" rel="noopener noreferrer">pool</a></td></tr>`).join("");
+  const fragRows = ins.fragmentation.tokens.map((t, i) => `
+    <tr class="market-row" data-trail-token="${esc(t.tokenAddress)}" tabindex="0" title="Open token trail">
+      <td class="rank-cell">#${i + 1}</td>
+      <td class="token-cell">${dexBadge(t.topPoolDex)}${pairCell({ symbol: t.tokenSymbol, quote: quoteOf(t), address: t.tokenAddress, sub: `${t.poolCount} pools · ${t.dexCount} DEXes` })}</td>
+      <td>${mcapCell(t.marketCapUsd, t.fdvUsd)}</td>
+      <td>${priceCell(t.priceUsd)}</td>
+      <td>${usdCell(t.totalReserveUsd)}</td>
+      <td>${usdCell(t.volume24hUsd)}</td>
+      <td>${compactInt(t.txns24h)}</td>
+      <td>${t.effectivePools}</td>
+      <td>${pct(t.topPoolShare, 0)}</td>
+      <td>${signedPct(t.priceChangePct?.h24)}</td>
+      <td><span class="frag-label">${esc(t.label)}</span></td>
+    </tr>`).join("");
+  const watchRows = ins.graduationWatch.pools.map((p, i) => `
+    <tr class="market-row" data-trail-token="${esc(p.tokenAddress)}" tabindex="0" title="Open token trail">
+      <td class="rank-cell">#${i + 1}</td>
+      <td class="token-cell">${dexBadge(p.dex)}${pairCell({ symbol: p.tokenSymbol, quote: quoteOf(p), address: p.tokenAddress })}</td>
+      <td>${mcapCell(p.marketCapUsd, p.fdvUsd)}</td>
+      <td>${priceCell(p.priceUsd)}</td>
+      <td class="age-cell">${ageLabel(p.ageHours)}</td>
+      <td>${compactInt(p.txns24h)}</td>
+      <td>${usdCell(p.volume24hUsd)}</td>
+      <td>${compactInt(p.uniqueTraders24h)}</td>
+      <td>${usdCell(p.reserveUsd)}</td>
+      <td>${signedPct(p.priceChangePct?.h24)}</td>
+      <td><a href="${esc(p.explorerUrl)}" target="_blank" rel="noopener noreferrer" data-stop-row>pool</a></td>
+    </tr>`).join("");
   return `
-  <section class="insight-block"><h2>Where liquidity flowed</h2>${flowHtml}</section>
   <section class="insight-block"><h2>Most fragmented liquidity</h2>
-    <p class="board-note">Tokens with at least ${esc(formatUsd(ins.fragmentation.minReserveUsd))} in tracked reserve and 2 or more pools, ranked by effective pool count. That is roughly how many pools the reserve acts like it is split across. Click a token to see its trail.</p>
-    ${fragRows ? `<div class="table-wrap"><table class="board"><tr><th>Token</th><th>Tracked reserve</th><th>Spread</th><th>Effective pools</th><th>Top pool</th><th>Label</th></tr>${fragRows}</table></div>` : `<p class="board-note">No tracked token meets the fragmentation cutoff in the latest snapshot yet.</p>`}
+    <p class="board-note">Tokens with at least ${esc(formatUsd(ins.fragmentation.minReserveUsd))} in tracked reserve and 2 or more pools, ranked by effective pool count. That is roughly how many pools the reserve acts like it is split across. Price and change are from the token's top pool. Click a row to see its trail.</p>
+    ${fragRows ? `<div class="table-wrap market-wrap"><table class="board market-table">
+      <thead><tr><th class="rank-cell">#</th><th class="token-cell">Token</th><th>MCAP</th><th>Price</th><th>Reserve</th><th>Volume 24H</th><th>TXNS 24H</th><th>Eff. pools</th><th>Top pool</th><th>24H %</th><th>Label</th></tr></thead>
+      <tbody>${fragRows}</tbody></table></div>` : `<p class="board-note">No tracked token meets the fragmentation cutoff in the latest snapshot yet.</p>`}
   </section>
   <section class="insight-block"><h2>Graduation watch</h2>
-    <p class="board-note">${ins.graduationWatch.totalLaunchpadPools} launchpad pool(s) in the latest snapshot, largest reserve first. This is just a watch list, not a prediction. Reserve, volume and age are shown as captured.</p>
-    ${watchRows ? `<div class="table-wrap"><table class="board"><tr><th>Token</th><th>Launchpad</th><th>Reserve</th><th>24h volume</th><th>Age</th><th>Evidence</th></tr>${watchRows}</table></div>` : `<p class="board-note">No launchpad pools in the latest snapshot cohort.</p>`}
+    <p class="board-note">${ins.graduationWatch.totalLaunchpadPools} launchpad pool(s) in the latest snapshot, largest reserve first. This is just a watch list, not a prediction. Reserve, volume and age are shown as captured. Click a row to see its trail.</p>
+    ${watchRows ? `<div class="table-wrap market-wrap"><table class="board market-table">
+      <thead><tr><th class="rank-cell">#</th><th class="token-cell">Token</th><th>MCAP</th><th>Price</th><th>Age</th><th>TXNS 24H</th><th>Volume 24H</th><th>Traders</th><th>Reserve</th><th>24H %</th><th>Evidence</th></tr></thead>
+      <tbody>${watchRows}</tbody></table></div>` : `<p class="board-note">No launchpad pools in the latest snapshot cohort.</p>`}
   </section>`;
 }
 
@@ -188,39 +420,113 @@ async function loadJson(pathname) {
   return null;
 }
 
-async function loadAll() {
-  [status, feed, boards] = await Promise.all([
-    loadJson("/api/status").then((s) => s ?? status),
-    loadJson("/api/feed"),
-    loadJson("/api/boards"),
-  ]);
+function setStatus(sel, text) {
+  const el = document.querySelector(sel);
+  if (el) el.textContent = text;
+}
+
+// One-second ticker for the status bar only: "updated Xs ago" and the
+// next-capture countdown. It never touches the data itself.
+function tickStatusBar() {
+  if (document.hidden) return;
+  const now = Date.now();
+  setStatus("[data-status-updated]", formatUpdatedAgo(lastPollOkAt, now));
+  const next = nextCapture(status.latestSnapshotAt, captureIntervalMinutes, now);
+  setStatus(
+    "[data-status-next]",
+    next.state === "waiting" ? `~${formatCountdown(next.remainingMs)}`
+      : next.state === "due" ? "DUE · CHECKING"
+      : "—"
+  );
+}
+
+function updateStatusBar() {
   document.querySelectorAll("[data-asof]").forEach((el) => {
     el.textContent = status.latestSnapshotAt
       ? `as of ${formatAsOfWat(status.latestSnapshotAt)}`
       : "as of — waiting for live connection";
   });
   const live = Boolean(status.latestSnapshotAt);
-  const setStatus = (sel, text) => {
-    const el = document.querySelector(sel);
-    if (el) el.textContent = text;
-  };
-  setStatus("[data-status-state]", live ? "LIVE" : "WAITING FOR LIVE DATA");
-  document.querySelector("[data-status-dot]")?.classList.toggle("live", live);
+  const lost = pollFailures > 0 && lastPollOkAt != null;
+  setStatus(
+    "[data-status-state]",
+    lost ? "CONNECTION LOST · RETRYING" : live ? "LIVE" : "WAITING FOR LIVE DATA"
+  );
+  const dot = document.querySelector("[data-status-dot]");
+  dot?.classList.toggle("live", live && !lost);
+  dot?.classList.toggle("lost", lost);
   setStatus("[data-status-asof]", live ? formatAsOfWat(status.latestSnapshotAt) : "—");
   const snapCount = feed?.snapshotCount ?? boards?.snapshotCount;
   setStatus("[data-status-snapshots]", typeof snapCount === "number" ? String(snapCount) : "—");
   // Observed capture interval from real snapshot timestamps (median gap).
   const times = (feed?.insights?.series?.reserve ?? [])
-    .map((pt) => Date.parse(pt.at)).filter(Number.isFinite).sort((a, b) => a - b);
-  let cadence = "—";
-  if (times.length >= 2) {
-    const gaps = times.slice(1).map((t, i) => (t - times[i]) / 60000).sort((a, b) => a - b);
-    const median = gaps[Math.floor(gaps.length / 2)];
-    cadence = median >= 90 ? `${(median / 60).toFixed(1)}H` : `${Math.max(1, Math.round(median))}M`;
-  }
-  setStatus("[data-status-cadence]", cadence);
-  render();
+    .map((pt) => Date.parse(pt.at)).filter(Number.isFinite);
+  const median = medianIntervalMinutes(times);
+  if (median) captureIntervalMinutes = median;
+  setStatus(
+    "[data-status-cadence]",
+    median ? (median >= 90 ? `${(median / 60).toFixed(1)}H` : `${Math.max(1, Math.round(median))}M`) : "—"
+  );
+  tickStatusBar();
 }
+
+async function loadAll({ initial = false } = {}) {
+  const prevAsOf = feed?.asOf ?? boards?.asOf ?? null;
+  const prevSnapshots = feed?.snapshotCount ?? boards?.snapshotCount ?? null;
+  const [nextStatus, nextFeed, nextBoards] = await Promise.all([
+    loadJson("/api/status"),
+    loadJson("/api/feed"),
+    loadJson("/api/boards"),
+  ]);
+  const ok = Boolean(nextStatus || nextFeed || nextBoards);
+  if (!ok) {
+    // Keep the last good data on screen; only the status bar changes.
+    pollFailures += 1;
+    updateStatusBar();
+    return false;
+  }
+  pollFailures = 0;
+  lastPollOkAt = Date.now();
+  if (nextStatus) status = nextStatus;
+  if (nextFeed) feed = nextFeed;
+  if (nextBoards) boards = nextBoards;
+  const diff = diffNewEvents(seenEventKeys, feed?.events ?? []);
+  seenEventKeys = diff.seen;
+  // Highlight stays until a newer batch of events replaces it, so it
+  // does not vanish on the next quiet poll before anyone sees it.
+  if (initial) freshEventKeys = new Set();
+  else if (diff.fresh.size) freshEventKeys = diff.fresh;
+  else {
+    const present = new Set((feed?.events ?? []).map(eventKey));
+    freshEventKeys = new Set([...freshEventKeys].filter((k) => present.has(k)));
+  }
+  const nextAsOf = feed?.asOf ?? boards?.asOf ?? null;
+  const nextSnapshots = feed?.snapshotCount ?? boards?.snapshotCount ?? null;
+  dataChangedOnLastPoll = !initial && (nextAsOf !== prevAsOf || nextSnapshots !== prevSnapshots);
+  updateStatusBar();
+  render({ preserveScroll: !initial });
+  if (!initial) refreshTrailSilently();
+  return true;
+}
+
+// Poll every 60s; back off on failures; pause while the tab is hidden.
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (document.hidden) return;
+  pollTimer = setTimeout(async () => {
+    await loadAll();
+    schedulePoll();
+  }, pollDelayMs(pollFailures));
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+  } else {
+    loadAll().then(schedulePoll);
+  }
+});
+setInterval(tickStatusBar, 1000);
 
 const attribution = () =>
   `<p class="attribution-line">Data: CoinGecko API · ${
@@ -256,7 +562,7 @@ function dumbbell(ev) {
     <line x1="${x(before).toFixed(1)}" y1="16" x2="${x(after).toFixed(1)}" y2="16" stroke="#2dd4bf" stroke-width="2.5"/>
     <circle cx="${x(before).toFixed(1)}" cy="16" r="5" fill="#5d7183"/>
     <circle cx="${x(after).toFixed(1)}" cy="16" r="5" fill="#2dd4bf"/>
-    <text x="${x(before).toFixed(1)}" y="38" text-anchor="middle" class="svg-label">${esc(formatUsd(before))} before</text>
+    <text x="${Math.max(0, x(before) - 44).toFixed(1)}" y="38" text-anchor="start" class="svg-label">${esc(formatUsd(before))} before</text>
     <text x="${x(after).toFixed(1)}" y="38" text-anchor="end" class="svg-label">${esc(formatUsd(after))} after</text></svg>`;
 }
 
@@ -268,12 +574,13 @@ function eventCard(ev, index) {
     .filter((e) => e.explorerUrl)
     .map((e) => `<a href="${esc(e.explorerUrl)}" target="_blank" rel="noopener noreferrer">${e.txHash ? "transaction" : `pool${e.dex ? ` (${esc(e.dex)})` : ""}`}</a>`)
     .join(" · ");
+  const isNew = freshEventKeys.has(eventKey(ev));
   return `
-    <article class="card event-card">
-      <span class="tag">Detected</span>
-      <h3>${esc(token)}</h3>
+    <article class="card event-card${isNew ? " is-new" : ""}">
+      <span class="tag">${isNew ? "New · Detected" : "Detected"}</span>
+      <h3 class="event-title">${avatarChip(ev.tokenSymbol ?? token, ev.tokenAddress)}<span>${esc(token)}</span></h3>
       <p class="event-kind">${esc(KIND_LABELS[ev.kind] ?? "Liquidity migration")}</p>
-      ${ev.fromDex || ev.toDex ? `<p class="event-route">${esc(ev.fromDex ?? "—")} → ${esc(ev.toDex ?? "—")}</p>` : ""}
+      ${ev.fromDex || ev.toDex ? `<p class="event-route">${ev.fromDex ? `${dexBadge(ev.fromDex)} ${esc(ev.fromDex)}` : "—"} <span class="route-arrow">→</span> ${ev.toDex ? `${dexBadge(ev.toDex)} ${esc(ev.toDex)}` : "—"}</p>` : ""}
       ${amount ? `<p>Liquidity ${ev.kind === "large-liquidity-remove" ? "removed" : "added"}: <strong>${esc(amount)}</strong></p>` : ""}
       ${!amount && reserve ? `<p>Pool reserve: <strong>${esc(reserve)}</strong></p>` : ""}
       ${dumbbell(ev)}
@@ -307,9 +614,10 @@ function dexBody() {
   const windowNote = (label, w) => w?.baselineAt
     ? `${label} change, compared with the snapshot from ${esc(formatAsOfWat(w.baselineAt))}${w.complete ? "" : " (partial window: the snapshots do not go back a full period yet)"}`
     : `${label} change: no earlier snapshot yet`;
-  const rows = board.dexes.map((d) => `
+  const rows = board.dexes.map((d, i) => `
     <tr>
-      <td>${esc(d.dex)}</td>
+      <td class="rank-cell">#${i + 1}</td>
+      <td class="token-cell">${dexBadge(d.dex)}<span class="dex-name">${esc(d.dex)}</span></td>
       <td>${pct(d.share)}</td>
       <td>${esc(formatUsd(d.reserveUsd) ?? "unknown")}</td>
       <td>${d.poolCount}</td>
@@ -323,10 +631,16 @@ function dexBody() {
     ${board.unknownReservePools ? `${board.unknownReservePools} pool(s) had an unknown reserve. They are left out of the shares, not counted as $0.` : ""}
     <br>${windowNote("24h", board.windows.h24)}. ${windowNote("7d", board.windows.d7)}.
     Wins and losses count the detected events in each window.</p>
+    <div class="stat-boxes">
+      <div class="stat-box"><span class="stat-box-label">TRACKED RESERVE</span><span class="stat-box-value">${esc(formatUsd(board.totalReserveUsd) ?? "—")}</span></div>
+      <div class="stat-box"><span class="stat-box-label">POOLS WITH KNOWN RESERVE</span><span class="stat-box-value">${board.knownReservePools}</span></div>
+      <div class="stat-box"><span class="stat-box-label">DEXES / LAUNCHPADS</span><span class="stat-box-value">${board.dexes.length}</span></div>
+      <div class="stat-box"><span class="stat-box-label">TOP VENUE SHARE</span><span class="stat-box-value">${board.dexes[0] ? pct(board.dexes[0].share) : "—"}</span></div>
+    </div>
     ${marimekkoSvg(board, boards.zombie)}
-    <div class="table-wrap"><table class="board">
-      <tr><th>DEX / launchpad</th><th>Share</th><th>Reserve</th><th>Pools</th><th>24h</th><th>7d</th></tr>
-      ${rows}
+    <div class="table-wrap market-wrap"><table class="board market-table">
+      <thead><tr><th class="rank-cell">#</th><th class="token-cell">DEX / launchpad</th><th>Share</th><th>Reserve</th><th>Pools</th><th>24h</th><th>7d</th></tr></thead>
+      <tbody>${rows}</tbody>
     </table></div>
     <button type="button" class="share-btn" data-csv="dex">Download board as CSV</button>`;
 }
@@ -347,9 +661,10 @@ function zombieBody() {
       reserve, so there is no zombie share worth showing yet.</p>
       <p>${method}</p></section>`;
   }
-  const rows = z.byDex.map((d) => `
+  const rows = z.byDex.map((d, i) => `
     <tr>
-      <td>${esc(d.dex)}</td>
+      <td class="rank-cell">#${i + 1}</td>
+      <td class="token-cell">${dexBadge(d.dex)}<span class="dex-name">${esc(d.dex)}</span></td>
       <td>${pct(d.zombieShare)}</td>
       <td>${esc(formatUsd(d.zombieReserveUsd) ?? "—")}</td>
       <td>${d.zombiePools} zombie · ${d.activePools} active</td>
@@ -366,19 +681,20 @@ function zombieBody() {
       ${z.unclassifiedReserveUsd != null ? `(${esc(formatUsd(z.unclassifiedReserveUsd))} reserve)` : "(reserve unknown)"};
       ${z.tooYoungPools} too young to classify. ${method}</p>
     </section>
-    <div class="table-wrap"><table class="board">
-      <tr><th>DEX / launchpad</th><th>Zombie share</th><th>Zombie reserve</th><th>Pools</th><th>Unclassified</th></tr>
-      ${rows}
+    <div class="stat-boxes">
+      <div class="stat-box"><span class="stat-box-label">ZOMBIE RESERVE</span><span class="stat-box-value">${esc(formatUsd(z.zombieReserveUsd) ?? "—")}</span></div>
+      <div class="stat-box"><span class="stat-box-label">CLASSIFIED RESERVE</span><span class="stat-box-value">${esc(formatUsd(z.classifiedReserveUsd) ?? "—")}</span></div>
+      <div class="stat-box"><span class="stat-box-label">ZOMBIE POOLS</span><span class="stat-box-value">${z.zombiePools}</span></div>
+      <div class="stat-box"><span class="stat-box-label">ACTIVE POOLS</span><span class="stat-box-value">${z.activePools}</span></div>
+    </div>
+    <div class="table-wrap market-wrap"><table class="board market-table">
+      <thead><tr><th class="rank-cell">#</th><th class="token-cell">DEX / launchpad</th><th>Zombie share</th><th>Zombie reserve</th><th>Pools</th><th>Unclassified</th></tr></thead>
+      <tbody>${rows}</tbody>
     </table></div>`;
 }
 
 function shareBody() {
-  const digest = feed?.insights?.digest;
-  const recap = digest?.status === "live"
-    ? `<section class="headline-stat"><h2>Today in liquidity: recap card</h2>
-       <p>One dated PNG with the tracked reserve, zombie share, detected moves and the largest move. Made for posting on X or dropping into a newsletter.</p>
-       <button type="button" class="share-btn" data-share-recap>Download recap card (PNG)</button></section>`
-    : "";
+  const recap = recapPanel();
   if (!feed?.ok || !feed.events?.length) {
     if (recap) return recap + `<p class="board-note">Migration cards will appear here once moves are detected. Health cards are on each token's trail page.</p>`;
     return `
@@ -484,19 +800,21 @@ function ohlcvSvg(candles, timeframe) {
   </svg>`;
 }
 
-async function loadOhlcv(scope, timeframe) {
+async function loadOhlcv(scope, timeframe, { silent = false } = {}) {
   const wrap = scope.querySelector("#chart-wrap");
   const readout = scope.querySelector("#chart-readout");
   const attribution = scope.querySelector("#chart-attribution");
   if (!wrap) return;
   const pool = wrap.dataset.pool;
-  ohlcvState = { timeframe, candles: [], pool };
+  const keepCandles = silent && ohlcvState.pool === pool && ohlcvState.timeframe === timeframe
+    ? ohlcvState.candles : [];
+  ohlcvState = { timeframe, candles: keepCandles, pool };
   scope.querySelectorAll("[data-tf]").forEach((btn) => {
     const active = btn.dataset.tf === timeframe;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-pressed", String(active));
   });
-  readout.textContent = "Loading candles…";
+  if (!keepCandles.length) readout.textContent = "Loading candles…";
   try {
     const res = await fetch(`/api/pool/${encodeURIComponent(pool)}/ohlcv?timeframe=${timeframe}&limit=100`);
     const body = await res.json();
@@ -514,6 +832,7 @@ async function loadOhlcv(scope, timeframe) {
     wireChartHover(scope);
   } catch (err) {
     if (ohlcvState.pool !== pool || ohlcvState.timeframe !== timeframe) return;
+    if (keepCandles.length) return; // silent refresh failed: keep last good chart
     wrap.innerHTML = `<p class="chart-state">Price history unavailable for this panel. ${esc(err.message)} The rest of the trail above is still live.</p>`;
     readout.textContent = "No candles loaded.";
   }
@@ -563,12 +882,21 @@ function trailHtml(t) {
     .sort((a, b) => b.shareOfTokenReserve - a.shareOfTokenReserve)
     .map((p, i) => `<span class="frag-seg" style="width:${(p.shareOfTokenReserve * 100).toFixed(2)}%;background:${dexColor(p.dex, i)}" title="${esc(p.dex)} ${pct(p.shareOfTokenReserve)}"></span>`)
     .join("");
-  const poolRows = [...t.pools].reverse().map((p) => `
-    <tr><td>${esc(p.dex)}</td><td>${esc(formatUsd(p.reserveUsd) ?? "unknown")}</td>
-    <td>${p.shareOfTokenReserve != null ? pct(p.shareOfTokenReserve) : "—"}</td>
-    <td>${esc(formatUsd(p.volume24hUsd) ?? "unknown")}</td>
-    <td>${p.createdAt ? esc(formatAsOfWat(p.createdAt)) : "unknown"}</td>
-    <td><a href="${esc(p.explorerUrl)}" target="_blank" rel="noopener noreferrer">pool</a></td></tr>`).join("");
+  const poolRows = [...t.pools].reverse().map((p, i) => `
+    <tr>
+      <td class="rank-cell">#${i + 1}</td>
+      <td class="token-cell">${dexBadge(p.dex)}${pairCell({ symbol: p.tokenSymbol ?? tok.symbol, quote: quoteOf(p), address: tok.address })}</td>
+      <td>${mcapCell(p.marketCapUsd, p.fdvUsd)}</td>
+      <td>${priceCell(p.priceUsd)}</td>
+      <td class="age-cell">${ageFromIso(p.createdAt, t.asOf)}</td>
+      <td>${compactInt(p.txns24h)}</td>
+      <td>${usdCell(p.volume24hUsd)}</td>
+      <td>${compactInt(p.uniqueTraders24h)}</td>
+      <td>${usdCell(p.reserveUsd)}</td>
+      <td>${p.shareOfTokenReserve != null ? pct(p.shareOfTokenReserve) : "—"}</td>
+      <td>${signedPct(p.priceChangePct?.h24)}</td>
+      <td><a href="${esc(p.explorerUrl)}" target="_blank" rel="noopener noreferrer">pool</a></td>
+    </tr>`).join("");
   const flags = [
     tok.gtScore != null ? `GT score ${tok.gtScore.toFixed(0)}/100` : null,
     tok.holderCount != null ? `${tok.holderCount.toLocaleString("en-US")} holders` : null,
@@ -585,6 +913,14 @@ function trailHtml(t) {
     <p class="headline-number">${t.health.score != null ? t.health.score.toFixed(1) : "—"}<span class="headline-unit"> / 100</span></p>
     <p>Liquidity Health Score: ${esc(t.health.label)}. ${t.verdict ? esc(t.verdict) : ""}</p>
     <p class="muted">${flags}</p>
+    <div class="stat-boxes trail-stats">
+      <div class="stat-box"><span class="stat-box-label">PRICE</span><span class="stat-box-value">${priceCell(tok.priceUsd)}</span></div>
+      <div class="stat-box"><span class="stat-box-label">MCAP</span><span class="stat-box-value">${mcapCell(tok.marketCapUsd, tok.fdvUsd)}</span></div>
+      <div class="stat-box"><span class="stat-box-label">TRACKED RESERVE</span><span class="stat-box-value">${usdCell(tok.totalReserveUsd)}</span></div>
+      <div class="stat-box"><span class="stat-box-label">VOLUME 24H</span><span class="stat-box-value">${usdCell(tok.volume24hUsd)}</span></div>
+      <div class="stat-box"><span class="stat-box-label">HOLDERS</span><span class="stat-box-value">${compactInt(tok.holderCount)}</span></div>
+      <div class="stat-box"><span class="stat-box-label">POOLS · DEXES</span><span class="stat-box-value">${frag.poolCount} · ${frag.dexCount}</span></div>
+    </div>
     <div class="bullets">${bullets}</div>
     ${t.health.score != null ? `<button type="button" class="share-btn" data-share-health>Download health card (PNG)</button>` : ""}
   </section>
@@ -592,9 +928,9 @@ function trailHtml(t) {
   <section class="insight-block"><h2>Fragmentation: ${esc(frag.label)}</h2>
     <p class="board-note">${frag.poolCount} pool(s) across ${frag.dexCount} DEX(es)${frag.topPoolShare != null ? `. The top pool holds ${pct(frag.topPoolShare)} of the tracked reserve, and the effective pool count is ${frag.effectivePools}` : ""}. Each segment's width is that pool's share of the tracked reserve.</p>
     ${fragBar ? `<div class="frag-bar" role="img" aria-label="Pool share of tracked reserve">${fragBar}</div>` : ""}
-    <div class="table-wrap"><table class="board">
-      <tr><th>DEX</th><th>Reserve</th><th>Share</th><th>24h volume</th><th>Pool created</th><th>Evidence</th></tr>
-      ${poolRows || `<tr><td colspan="6">No pools returned for this token.</td></tr>`}
+    <div class="table-wrap market-wrap"><table class="board market-table">
+      <thead><tr><th class="rank-cell">#</th><th class="token-cell">Pool</th><th>MCAP</th><th>Price</th><th>Age</th><th>TXNS 24H</th><th>Volume 24H</th><th>Traders</th><th>Reserve</th><th>Share</th><th>24H %</th><th>Evidence</th></tr></thead>
+      <tbody>${poolRows || `<tr><td colspan="12" class="empty-cell">No pools returned for this token.</td></tr>`}</tbody>
     </table></div>
     <p class="attribution-line">Data: CoinGecko API · as of ${esc(formatAsOfWat(t.asOf))} · panels: pools ${esc(t.panels.pools)}, info ${esc(t.panels.info)}, data ${esc(t.panels.data)}, holders ${esc(t.panels.holders ?? "unavailable")}</p>
   </section>`;
@@ -617,11 +953,38 @@ async function traceToken(address, out) {
   }
 }
 
-function wireTrailButtons(scope) {
+// Live refresh of an open trail: same address, no "Tracing…" wipe, user
+// input and scroll position untouched. On failure the last good trail
+// stays on screen.
+let trailRefreshInFlight = false;
+async function refreshTrailSilently() {
+  if (currentRoute !== "trail" || !requestedTrail || renderedTrailFor !== requestedTrail) return;
+  if (trailRefreshInFlight) return;
+  const out = document.getElementById("trail-result");
+  if (!out) return;
+  trailRefreshInFlight = true;
+  try {
+    const res = await fetch(`/api/trail/${encodeURIComponent(requestedTrail)}`);
+    const body = await res.json();
+    if (!res.ok || !body.ok) return;
+    if (currentRoute !== "trail" || renderedTrailFor !== requestedTrail) return;
+    const scrollY = window.scrollY;
+    lastTrail = body;
+    out.innerHTML = trailHtml(body);
+    wireTrailButtons(out, { silentChart: true });
+    window.scrollTo(0, scrollY);
+  } catch {
+    /* keep last good trail */
+  } finally {
+    trailRefreshInFlight = false;
+  }
+}
+
+function wireTrailButtons(scope, { silentChart = false } = {}) {
   scope.querySelectorAll("[data-tf]").forEach((btn) => {
     btn.addEventListener("click", () => loadOhlcv(scope, btn.dataset.tf));
   });
-  if (scope.querySelector("#chart-wrap")) loadOhlcv(scope, ohlcvState.timeframe);
+  if (scope.querySelector("#chart-wrap")) loadOhlcv(scope, ohlcvState.timeframe, { silent: silentChart });
   scope.querySelector("[data-share-health]")?.addEventListener("click", () => {
     if (!lastTrail) return;
     downloadCard(
@@ -648,6 +1011,8 @@ const views = {
       ${attribution()}
     </section>
     ${digestStrip()}
+    ${feedHighlights()}
+    ${marketBoardSection()}
     ${feedBody()}
     ${insightsSections()}
     ${feed?.events?.length ? "" : `<div class="grid">
@@ -802,6 +1167,7 @@ const views = {
         <li>If data is stale, the page says so and shows its as-of time. If one endpoint is blocked, only its panel goes down, with the reason shown.</li>
         <li>Every data view carries “Data: CoinGecko API” and an as-of timestamp in WAT.</li>
         <li>Snapshots are append-only. Old captures are never overwritten, so any detected event can be checked against the captures it came from.</li>
+        <li>The page checks for a new capture every minute and updates in place. The next-capture countdown in the status bar is an estimate from the capture interval. Numbers only change when a real new snapshot arrives. If the connection drops, the last good data stays on screen and the status bar says so.</li>
       </ul>
       ${attribution()}
     </section>`,
@@ -841,11 +1207,38 @@ function triggerDownload(url, filename) {
   a.remove();
 }
 
-function render() {
+function render({ preserveScroll = false } = {}) {
   const route = (location.hash.replace("#/", "") || "feed").split("?")[0];
   const view = views[route] ?? views.feed;
-  if (route === "trail") renderedTrailFor = null; // DOM is about to be wiped
+  const routeChanged = route !== currentRoute;
+  currentRoute = route;
+  const scrollY = window.scrollY;
+  // Preserve trail input (value, focus, cursor) across live re-renders.
+  const oldInput = document.querySelector("#trail-form input[name=address]");
+  const savedInput = oldInput
+    ? { value: oldInput.value, focused: document.activeElement === oldInput,
+        start: oldInput.selectionStart, end: oldInput.selectionEnd }
+    : null;
+  if (route === "trail" && routeChanged) renderedTrailFor = null; // DOM wiped on entry
+  // Keep an open trail across live re-renders; the silent refresh then
+  // updates it in place instead of flashing back to the ready state.
+  const savedTrailHtml = route === "trail" && !routeChanged && renderedTrailFor
+    ? document.getElementById("trail-result")?.innerHTML : null;
   app.innerHTML = view();
+  if (savedTrailHtml) {
+    const out = document.getElementById("trail-result");
+    if (out) { out.innerHTML = savedTrailHtml; wireTrailButtons(out, { silentChart: true }); }
+  }
+  if (savedInput && route === "trail") {
+    const input = document.querySelector("#trail-form input[name=address]");
+    if (input) {
+      if (savedInput.value) input.value = savedInput.value;
+      if (savedInput.focused) {
+        input.focus();
+        try { input.setSelectionRange(savedInput.start, savedInput.end); } catch { /* noop */ }
+      }
+    }
+  }
   document.querySelectorAll(".site-nav a").forEach((a) =>
     a.classList.toggle("active", a.dataset.route === route)
   );
@@ -859,13 +1252,35 @@ function render() {
       );
     });
   });
-  document.querySelector("[data-share-recap]")?.addEventListener("click", () => {
-    const digest = feed?.insights?.digest;
-    if (!digest) return;
-    downloadCard(
-      recapShareCardSvg(digest, feed.events ?? []),
-      shareCardFilename("recap", "solana-liquidity", digest.asOf)
-    );
+  document.querySelectorAll("[data-share-recap]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const digest = feed?.insights?.digest;
+      if (!digest) return;
+      downloadCard(
+        recapShareCardSvg(digest, feed.events ?? []),
+        shareCardFilename("recap", "solana-liquidity", digest.asOf)
+      );
+    });
+  });
+  document.querySelectorAll("[data-csv='recap']").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const d = feed?.insights?.digest;
+      if (!d || d.status !== "live") return;
+      const hop = d.biggestMoveToday;
+      const rows = [
+        ["metric", "value", "as_of", "source"],
+        ["tracked_reserve_usd", d.trackedReserveUsd ?? "", d.asOf, "CoinGecko API"],
+        ["pools_tracked", d.poolCount, d.asOf, "CoinGecko API"],
+        ["dexes_tracked", d.dexCount, d.asOf, "CoinGecko API"],
+        ["detected_moves_today", d.eventsToday ?? "", d.asOf, "CoinGecko API"],
+        ["biggest_hop_today", hop ? `${hop.tokenSymbol ?? hop.tokenAddress} ${hop.fromDex ?? ""} -> ${hop.toDex ?? ""}`.trim() : "none yet today", d.asOf, "CoinGecko API"],
+        ["biggest_hop_today_usd", hop?.amountUsd ?? "", d.asOf, "CoinGecko API"],
+        ["zombie_share_of_classified", d.zombieShare ?? "", d.asOf, "CoinGecko API"],
+        ["pools_created_last_24h", d.newPools24h, d.asOf, "CoinGecko API"],
+      ];
+      const csv = rows.map((r) => r.map((c) => `"${String(c).replaceAll('"', '""')}"`).join(",")).join("\n");
+      triggerDownload(URL.createObjectURL(new Blob([csv], { type: "text/csv" })), "poolhop-daily-recap.csv");
+    });
   });
   document.querySelector("[data-csv='dex']")?.addEventListener("click", () => {
     const board = boards?.dexShare;
@@ -881,10 +1296,27 @@ function render() {
     const csv = rows.map((r) => r.map((c) => `"${String(c).replaceAll('"', '""')}"`).join(",")).join("\n");
     triggerDownload(URL.createObjectURL(new Blob([csv], { type: "text/csv" })), "poolhop-dex-share-board.csv");
   });
-  document.querySelectorAll("[data-trail-token]").forEach((a) => {
-    a.addEventListener("click", () => {
-      sessionStorage.setItem("poolhop-trail-token", a.dataset.trailToken);
+  document.querySelectorAll("[data-trail-token]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-stop-row]")) return; // evidence link
+      sessionStorage.setItem("poolhop-trail-token", el.dataset.trailToken);
+      if (el.tagName === "TR") location.hash = "#/trail";
     });
+    if (el.tagName === "TR") {
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          sessionStorage.setItem("poolhop-trail-token", el.dataset.trailToken);
+          location.hash = "#/trail";
+        }
+      });
+    }
+  });
+  document.querySelectorAll("[data-market-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => { marketMode = btn.dataset.marketMode; render({ preserveScroll: true }); });
+  });
+  document.querySelectorAll("[data-market-window]").forEach((btn) => {
+    btn.addEventListener("click", () => { marketWindow = btn.dataset.marketWindow; render({ preserveScroll: true }); });
   });
   const form = document.getElementById("trail-form");
   if (form) {
@@ -906,25 +1338,34 @@ function render() {
     }
   }
   animateDigestNumbers();
-  window.scrollTo(0, 0);
+  if (dataChangedOnLastPoll) {
+    document.querySelectorAll(".digest, .grid, .insight-block, .headline-stat, .highlight-panel")
+      .forEach((el) => el.classList.add("live-flash"));
+    dataChangedOnLastPoll = false;
+  }
+  window.scrollTo(0, preserveScroll && !routeChanged ? scrollY : 0);
 }
 
 // Animated headline numbers (digest), reduced-motion safe. Values are the
 // real figures; animation only interpolates the display toward them.
+const prevDigestValues = new Map();
 function animateDigestNumbers() {
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  document.querySelectorAll(".digest-value").forEach((el) => {
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  document.querySelectorAll(".digest-value").forEach((el, idx) => {
     const text = el.textContent.trim();
     const m = text.match(/^(\$?)([\d,.]+)([Mk%]?)$/);
     if (!m) return;
     const target = Number(m[2].replaceAll(",", ""));
-    if (!Number.isFinite(target) || target === 0) return;
+    if (!Number.isFinite(target)) return;
+    const from = prevDigestValues.get(idx) ?? 0;
+    prevDigestValues.set(idx, target);
+    if (reduced || from === target) { el.textContent = text; return; }
     const decimals = (m[2].split(".")[1] ?? "").length;
     const start = performance.now();
     const tick = (now) => {
       const t = Math.min(1, (now - start) / 700);
       const eased = 1 - (1 - t) ** 3;
-      el.textContent = `${m[1]}${(target * eased).toFixed(decimals)}${m[3]}`;
+      el.textContent = `${m[1]}${(from + (target - from) * eased).toFixed(decimals)}${m[3]}`;
       if (t < 1) requestAnimationFrame(tick);
       else el.textContent = text;
     };
@@ -932,6 +1373,6 @@ function animateDigestNumbers() {
   });
 }
 
-window.addEventListener("hashchange", render);
-loadAll();
+window.addEventListener("hashchange", () => render());
 render();
+loadAll({ initial: true }).then(schedulePoll);

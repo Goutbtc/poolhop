@@ -158,18 +158,32 @@ export function recapShareCardSvg(digest, events = []) {
   if (typeof digest.zombieShare === "number") {
     rows.push(`Zombie liquidity: ${(digest.zombieShare * 100).toFixed(1)}% of classified reserve`);
   }
+  const movesToday = typeof digest.eventsToday === "number" ? digest.eventsToday : null;
   rows.push(
-    digest.eventsDetected
-      ? `Detected moves: ${digest.eventsDetected}`
-      : digest.baselineOnly
-        ? "First snapshot captured. Detected moves will show from the next capture."
+    movesToday != null
+      ? movesToday
+        ? `Detected moves today: ${movesToday}`
+        : digest.baselineOnly
+          ? "First snapshot captured. Detected moves will show from the next capture."
+          : "Detected moves today: none yet"
+      : digest.eventsDetected
+        ? `Detected moves: ${digest.eventsDetected}`
         : "Detected moves: none in this window"
   );
+  const hop = digest.biggestMoveToday ?? (movesToday == null ? digest.biggestMove : null);
+  if (hop) {
+    const amount = formatUsd(hop.amountUsd);
+    const route = hop.fromDex && hop.toDex ? `${hop.fromDex} → ${hop.toDex}` : KIND_LABELS[hop.kind] ?? "liquidity move";
+    rows.push(`Biggest hop${movesToday != null ? " today" : ""}: ${hop.tokenSymbol ?? shortAddress(hop.tokenAddress)} · ${route}${amount ? ` (${amount})` : ""}`);
+  } else if (movesToday === 0 && !digest.baselineOnly) {
+    rows.push("No biggest hop to show — nothing has moved yet today.");
+  }
   const top = [...events]
     .filter((ev) => typeof (ev.amountUsd ?? ev.reserveUsd) === "number")
     .sort((a, b) => (b.amountUsd ?? b.reserveUsd) - (a.amountUsd ?? a.reserveUsd))
-    .slice(0, 3);
+    .slice(0, 2);
   for (const ev of top) {
+    if (hop && ev.tokenAddress === hop.tokenAddress && ev.detectedAt === hop.detectedAt) continue;
     const amount = formatUsd(ev.amountUsd ?? ev.reserveUsd);
     rows.push(`• ${ev.tokenSymbol ?? shortAddress(ev.tokenAddress)} — ${KIND_LABELS[ev.kind] ?? "liquidity move"}${amount ? ` (${amount})` : ""}`);
   }

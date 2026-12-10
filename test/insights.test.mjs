@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { liquidityDigest, dexFlow, fragmentationBoard, graduationWatch } from "../src/lib/insights.mjs";
+import { liquidityDigest, dexFlow, fragmentationBoard, graduationWatch, marketBoard } from "../src/lib/insights.mjs";
 
 const pool = (address, dex, token, reserve, extra = {}) => ({
   address, dex, tokenAddress: token, tokenSymbol: token,
@@ -21,6 +21,18 @@ test("digest computes from snapshot, baseline labelled", () => {
   assert.equal(d.dexCount, 2);
   assert.equal(d.eventsDetected, 0);
   assert.equal(d.biggestMove, null);
+});
+
+test("digest counts today's moves on the WAT day only", () => {
+  const events = [
+    { kind: "new-pool-for-known-token", tokenSymbol: "AAA", tokenAddress: "T1", fromDex: "pump-fun", toDex: "pumpswap", reserveUsd: 20000, detectedAt: "2026-12-10T08:00:00Z" },
+    { kind: "large-liquidity-add", tokenSymbol: "BBB", tokenAddress: "T2", fromDex: null, toDex: "raydium", amountUsd: 90000, detectedAt: "2026-12-09T08:00:00Z" },
+  ];
+  const d = liquidityDigest([snap([pool("P1", "raydium", "AAA", 100000)])], events);
+  assert.equal(d.eventsDetected, 2);
+  assert.equal(d.eventsToday, 1);
+  assert.equal(d.biggestMoveToday.tokenSymbol, "AAA");
+  assert.equal(d.biggestMove.tokenSymbol, "BBB");
 });
 
 test("digest with no snapshots waits honestly", () => {
@@ -54,4 +66,18 @@ test("graduation watch lists launchpad pools by reserve", () => {
   assert.equal(watch.totalLaunchpadPools, 2);
   assert.equal(watch.pools[0].tokenSymbol, "CCC");
   assert.ok(watch.pools[0].ageHours > 0);
+});
+
+test("market board carries cohort tags and real totals", () => {
+  const board = marketBoard([snap([
+    pool("P1", "raydium", "AAA", 100000, { sourceCohorts: ["top", "trending"], priceUsd: 0.5, priceChangePct: { h24: 12 } }),
+    pool("P2", "pump-fun", "BBB", 5000, { sourceCohorts: ["new"] }),
+  ])]);
+  assert.equal(board.status, "live");
+  assert.equal(board.poolCount, 2);
+  assert.equal(board.volume24hUsd, 2000);
+  assert.equal(board.txns24h, 100);
+  assert.deepEqual(board.pools[0].cohorts, ["top", "trending"]);
+  assert.equal(board.pools[0].priceChangePct.h24, 12);
+  assert.equal(board.pools[1].priceUsd, null);
 });

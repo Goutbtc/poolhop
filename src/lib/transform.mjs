@@ -19,8 +19,12 @@ const stripNetwork = (id) =>
 
 // One pool item from new_pools / trending_pools / pools / token pools.
 // attributes: address, name ("SYM / QUOTE"), pool_created_at, fdv_usd,
-// market_cap_usd, transactions.h24 {buys,sells,buyers,sellers},
-// volume_usd.h24, reserve_in_usd. relationships: base_token, quote_token, dex.
+// market_cap_usd, base_token_price_usd, price_change_percentage
+// {m5,m15,m30,h1,h6,h24}, transactions.{m5,h1,h6,h24}
+// {buys,sells,buyers,sellers,unique_traders}, volume_usd.{m5,h1,h6,h24},
+// reserve_in_usd. relationships: base_token, quote_token, dex.
+// Window fields verified against CoinGecko's published pool schema
+// 2026-12-10; older snapshots simply lack them and render as "—".
 export function poolFromApi(item, cohortTag = null) {
   const a = item?.attributes ?? {};
   const rel = item?.relationships ?? {};
@@ -28,21 +32,40 @@ export function poolFromApi(item, cohortTag = null) {
   const buys = num(h24.buys);
   const sells = num(h24.sells);
   const name = typeof a.name === "string" ? a.name : null;
+  const txnsOf = (w) => {
+    const t = a.transactions?.[w] ?? {};
+    const b = num(t.buys), s = num(t.sells);
+    return b != null && s != null ? b + s : null;
+  };
+  const change = a.price_change_percentage ?? {};
   return {
     address: a.address ?? stripNetwork(item?.id),
     dex: rel.dex?.data?.id ?? "unknown",
     tokenAddress: stripNetwork(rel.base_token?.data?.id),
     tokenSymbol: name ? name.split(" / ")[0].trim() || null : null,
+    quoteSymbol: name && name.includes(" / ")
+      ? name.split(" / ").slice(1).join(" / ").trim().split(/\s+/)[0] || null
+      : null,
     quoteTokenAddress: stripNetwork(rel.quote_token?.data?.id),
     poolName: name,
     reserveUsd: num(a.reserve_in_usd),
     volume24hUsd: num(a.volume_usd?.h24),
+    volume1hUsd: num(a.volume_usd?.h1),
+    volume6hUsd: num(a.volume_usd?.h6),
     fdvUsd: num(a.fdv_usd),
     marketCapUsd: num(a.market_cap_usd),
+    priceUsd: num(a.base_token_price_usd),
+    priceChangePct: {
+      m5: num(change.m5), h1: num(change.h1),
+      h6: num(change.h6), h24: num(change.h24),
+    },
     createdAt: a.pool_created_at ?? null,
     txns24h: buys != null && sells != null ? buys + sells : null,
+    txns1h: txnsOf("h1"),
+    txns6h: txnsOf("h6"),
     buyers24h: num(h24.buyers),
     sellers24h: num(h24.sellers),
+    uniqueTraders24h: num(h24.unique_traders),
     // Pool list responses carry no launchpad block; graduation fields come
     // from token info (see trailFromApi). Null = unknown, not "not graduated".
     launchpad: null,
