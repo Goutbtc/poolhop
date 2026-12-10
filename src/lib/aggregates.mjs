@@ -89,7 +89,10 @@ function migrationFlow(events, currentMs, windowMs) {
     counted += 1;
     if (ev.toDex) wins.set(ev.toDex, (wins.get(ev.toDex) ?? 0) + 1);
     // detector fromDex can be a comma-joined list for new-pool events.
+    // An extra pool on the same DEX is a win for that venue, not also a
+    // loss — skip the origin when it is the destination.
     for (const dex of String(ev.fromDex ?? "").split(",").map((d) => d.trim()).filter(Boolean)) {
+      if (dex === ev.toDex) continue;
       losses.set(dex, (losses.get(dex) ?? 0) + 1);
     }
   }

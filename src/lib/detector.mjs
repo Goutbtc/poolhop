@@ -97,7 +97,9 @@ export function detectMigrations(prev, curr, thresholds = DETECTOR_THRESHOLDS) {
         ev.toDex = pool.dex;
         ev.reserveUsd = reserve;
         ev.shareOfPriorTokenReserve = share;
-        ev.summary = `New ${pool.dex} pool detected for a token already tracked on ${ev.fromDex}`;
+        ev.summary = ev.fromDex === pool.dex
+          ? `Another ${pool.dex} pool detected for a token already tracked there`
+          : `New ${pool.dex} pool detected for a token already tracked on ${ev.fromDex}`;
         events.push(ev);
       }
     }

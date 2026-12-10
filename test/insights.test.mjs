@@ -46,7 +46,18 @@ test("dexFlow only routes events with both sides", () => {
   ]);
   assert.equal(flow.routedEvents, 1);
   assert.equal(flow.singleSidedEvents, 1);
+  assert.equal(flow.sameDexEvents, 0);
   assert.deepEqual(flow.edges, [{ from: "pump-fun", to: "pumpswap", events: 1, reserveUsd: 20000, knownReserveEvents: 1 }]);
+});
+
+test("dexFlow counts extra pools on the same DEX separately, never as routes", () => {
+  const flow = dexFlow([
+    { kind: "new-pool-for-known-token", fromDex: "pumpswap", toDex: "pumpswap", reserveUsd: 12449 },
+  ]);
+  assert.equal(flow.routedEvents, 0);
+  assert.equal(flow.sameDexEvents, 1);
+  assert.equal(flow.singleSidedEvents, 0);
+  assert.deepEqual(flow.edges, []);
 });
 
 test("fragmentation board ranks split tokens above dust", () => {

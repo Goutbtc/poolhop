@@ -98,17 +98,23 @@ export function liquidityDigest(snapshots, events = []) {
 }
 
 // DEX-to-DEX flow edges from detected events. Only events with both a
-// from and a to DEX form an edge; single-sided adds/removes are counted
-// separately so the visual never implies a route that wasn't detected.
+// from and a to DEX form an edge; single-sided adds/removes and extra
+// pools on the same DEX are counted separately so the visual never
+// implies a route that wasn't detected.
 export function dexFlow(events = []) {
   const edges = new Map();
   let routed = 0;
   let singleSided = 0;
+  let sameDex = 0;
   for (const ev of events ?? []) {
     const froms = String(ev.fromDex ?? "").split(",").map((d) => d.trim()).filter(Boolean);
     const to = ev.toDex ?? null;
     if (!froms.length || !to) {
       singleSided += 1;
+      continue;
+    }
+    if (froms.length === 1 && froms[0] === to) {
+      sameDex += 1;
       continue;
     }
     routed += 1;
@@ -129,6 +135,7 @@ export function dexFlow(events = []) {
     status: edges.size ? "live" : "insufficient-data",
     routedEvents: routed,
     singleSidedEvents: singleSided,
+    sameDexEvents: sameDex,
     edges: [...edges.values()]
       .map((e) => ({ ...e, reserveUsd: e.knownReserveEvents ? e.reserveUsd : null }))
       .sort((a, b) => b.events - a.events || (b.reserveUsd ?? 0) - (a.reserveUsd ?? 0)),

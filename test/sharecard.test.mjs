@@ -37,6 +37,18 @@ test("migration card carries token, route, reserve, attribution and WAT as-of", 
   assert.match(svg, /detected/i);
 });
 
+test("same-DEX event card says another pool, not pumpswap to pumpswap", () => {
+  const svg = migrationShareCardSvg({
+    ...fixtureEvent,
+    kind: "new-pool-for-known-token",
+    fromDex: "pumpswap",
+    toDex: "pumpswap",
+    reserveUsd: 12_449,
+  });
+  assert.match(svg, /Another pool on pumpswap/);
+  assert.doesNotMatch(svg, /pumpswap\s+→\s+pumpswap/);
+});
+
 test("missing figures are omitted, never shown as $0", () => {
   const svg = migrationShareCardSvg({
     ...fixtureEvent,

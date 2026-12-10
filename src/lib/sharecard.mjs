@@ -7,6 +7,8 @@
 // omitted, never replaced with zero or a placeholder. Every card carries
 // "Data: CoinGecko API" attribution and an as-of timestamp (WAT).
 
+import { routeDescription } from "./cardlayout.mjs";
+
 export const SHARE_CARD_WIDTH = 1200;
 export const SHARE_CARD_HEIGHT = 630;
 
@@ -87,7 +89,7 @@ export function migrationShareCardSvg(event) {
 
   const rows = [];
   if (event.fromDex || event.toDex) {
-    rows.push(`${event.fromDex ?? "—"}  →  ${event.toDex ?? "—"}`);
+    rows.push(routeDescription(event.fromDex ?? "—", event.toDex ?? "—", "  →  "));
   }
   const amount = formatUsd(event.amountUsd);
   const reserve = formatUsd(event.reserveUsd);
@@ -173,7 +175,7 @@ export function recapShareCardSvg(digest, events = []) {
   const hop = digest.biggestMoveToday ?? (movesToday == null ? digest.biggestMove : null);
   if (hop) {
     const amount = formatUsd(hop.amountUsd);
-    const route = hop.fromDex && hop.toDex ? `${hop.fromDex} → ${hop.toDex}` : KIND_LABELS[hop.kind] ?? "liquidity move";
+    const route = hop.fromDex && hop.toDex ? routeDescription(hop.fromDex, hop.toDex) : KIND_LABELS[hop.kind] ?? "liquidity move";
     rows.push(`Biggest hop${movesToday != null ? " today" : ""}: ${hop.tokenSymbol ?? shortAddress(hop.tokenAddress)} · ${route}${amount ? ` (${amount})` : ""}`);
   } else if (movesToday === 0 && !digest.baselineOnly) {
     rows.push("No biggest hop to show — nothing has moved yet today.");

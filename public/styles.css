@@ -211,8 +211,9 @@ code, .num, td, .digest-value, .headline-number, .bullet-points, .event-meta,
   font-family: var(--mono); font-size: 11px; color: var(--faint);
   margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line);
 }
-.dumbbell { width: 100%; max-width: 300px; height: auto; margin-top: 10px; }
+.dumbbell { width: 100%; max-width: 300px; height: auto; margin-top: 10px; display: block; }
 .svg-label { font: 10.5px var(--mono); fill: var(--muted); }
+.svg-label-after { fill: var(--accent); }
 
 /* ---------- Buttons / inputs ---------- */
 .share-btn, .search-row button {
@@ -348,8 +349,8 @@ table.board .muted { font-family: var(--sans); }
   padding: 11px 14px 12px; min-width: 0;
 }
 .highlight-head {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 10px; margin-bottom: 8px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px 10px; margin-bottom: 8px;
 }
 .highlight-head .eyebrow { margin: 0; }
 .highlight-chip {
@@ -386,8 +387,8 @@ table.board .muted { font-family: var(--sans); }
 .recap-line { margin: 8px 0 0; color: var(--body); font-size: 13px; }
 .recap-line strong { color: var(--ink); font-family: var(--mono); font-weight: 650; }
 .recap-foot {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 10px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line-2);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 10px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line-2);
 }
 .recap-credit { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
 .recap-actions { display: inline-flex; gap: 6px; }
@@ -605,6 +606,9 @@ tr.market-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .pair-quote { color: var(--faint); font-weight: 600; font-size: 12px; }
 .pair-sub { color: var(--faint); font-size: 11px; font-family: var(--mono); white-space: nowrap; }
 .event-title { display: flex; align-items: center; gap: 10px; }
+.event-title > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.event-route { overflow-wrap: anywhere; }
+.share-btn { max-width: 100%; white-space: normal; line-height: 1.35; }
 .event-route .dex-badge { margin-right: 5px; }
 .route-arrow { color: var(--faint); margin: 0 2px; }
 

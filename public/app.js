@@ -17,6 +17,7 @@ import {
   formatCountdown, formatUpdatedAgo, pollDelayMs, sseReconnectDelayMs,
   DEFAULT_CAPTURE_INTERVAL_MINUTES,
 } from "/lib/live.mjs";
+import { dumbbellLayout, isSameDexRoute, routeDescription } from "/lib/cardlayout.mjs";
 
 const app = document.getElementById("app");
 let status = { connected: false, state: "waiting-for-key", latestSnapshotAt: null };
@@ -173,20 +174,27 @@ function alluvialSvg(flow) {
   const nodeAmount = (n) => useReserve
     ? formatUsd(n.value) ?? ""
     : `${n.value} event${n.value === 1 ? "" : "s"}`;
+  // Long venue ids (pancakeswap-v3-solana) shrink to fit their 140px
+  // label gutter instead of clipping at the panel edge.
+  const labelSize = (name) => Math.max(10.5, Math.min(15, 132 / (String(name).length * 0.58))).toFixed(1);
   for (const [name, n] of L) {
     labels += `<rect x="150" y="${n.y}" width="14" height="${n.h}" fill="${dexColor(name)}"/>
-      <text x="140" y="${n.y + n.h / 2}" text-anchor="end" class="flow-label">${esc(name)}</text>
+      <text x="140" y="${n.y + n.h / 2}" text-anchor="end" class="flow-label" style="font-size:${labelSize(name)}px">${esc(name)}</text>
       <text x="140" y="${n.y + n.h / 2 + 17}" text-anchor="end" class="flow-amount">${esc(nodeAmount(n))}</text>`;
   }
   for (const [name, n] of R) {
     labels += `<rect x="${W - 164}" y="${n.y}" width="14" height="${n.h}" fill="${dexColor(name)}"/>
-      <text x="${W - 140}" y="${n.y + n.h / 2}" class="flow-label">${esc(name)}</text>
+      <text x="${W - 140}" y="${n.y + n.h / 2}" class="flow-label" style="font-size:${labelSize(name)}px">${esc(name)}</text>
       <text x="${W - 140}" y="${n.y + n.h / 2 + 17}" class="flow-amount">${esc(nodeAmount(n))}</text>`;
   }
   const routes = edges.length;
+  const notDrawn = [
+    flow.singleSidedEvents ? `${flow.singleSidedEvents} single-sided event(s)` : "",
+    flow.sameDexEvents ? `${flow.sameDexEvents} extra pool(s) on the same DEX` : "",
+  ].filter(Boolean).join(" and ");
   return `<figure class="flow-figure">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="DEX to DEX liquidity flow diagram" class="flow-svg">${ribbons}${labels}</svg>
-    <figcaption>${routes} route${routes === 1 ? "" : "s"} detected · thicker = ${useReserve ? "more reserve moved" : "more events (reserve unknown)"} · ${flow.singleSidedEvents} single-sided event(s) not drawn as routes</figcaption></figure>`;
+    <figcaption>${routes} route${routes === 1 ? "" : "s"} detected · thicker = ${useReserve ? "more reserve moved" : "more events (reserve unknown)"}${notDrawn ? ` · ${notDrawn} not drawn as routes` : ""}</figcaption></figure>`;
 }
 
 // Marimekko strip: segment width = DEX share of tracked reserve; each
@@ -206,8 +214,11 @@ function marimekkoSvg(board, zombie) {
     if (zombieH > 0) {
       segs += `<rect x="${x.toFixed(1)}" y="${(H - 34 - zombieH).toFixed(1)}" width="${Math.max(1, w - 2).toFixed(1)}" height="${zombieH.toFixed(1)}" fill="#f5b544" opacity="0.85"/>`;
     }
-    if (w > 122) {
-      segs += `<text x="${(x + 6).toFixed(1)}" y="${H - 14}" class="svg-label">${esc(d.dex)} ${pct(d.share, 0)}</text>`;
+    // Only label a segment when the whole label fits inside it; a label
+    // spilling into the next segment reads as that segment's name.
+    const segLabel = `${d.dex} ${pct(d.share, 0)}`;
+    if (w > segLabel.length * 6.4 + 12) {
+      segs += `<text x="${(x + 6).toFixed(1)}" y="${H - 14}" class="svg-label">${esc(segLabel)}</text>`;
     }
     x += w;
   }
@@ -245,7 +256,7 @@ function flowPanel() {
     return `<section class="highlight-panel flow-panel is-empty" aria-label="Where liquidity moved">
       <div class="highlight-head"><p class="eyebrow">Where liquidity moved</p>
       <span class="highlight-chip">0 routes</span></div>
-      <p class="flow-empty">No DEX-to-DEX move detected yet — ribbons appear here once a graduation or new pool on another DEX is captured. <span>${ins.flow.singleSidedEvents} single-sided event(s) not drawn as routes.</span></p>
+      <p class="flow-empty">No DEX-to-DEX move detected yet — ribbons appear here once a graduation or new pool on another DEX is captured. <span>${ins.flow.singleSidedEvents} single-sided event(s)${ins.flow.sameDexEvents ? ` and ${ins.flow.sameDexEvents} extra pool(s) on the same DEX` : ""} not drawn as routes.</span></p>
     </section>`;
   }
   return `<section class="highlight-panel flow-panel" aria-label="Where liquidity moved">
@@ -262,7 +273,7 @@ function recapPanel() {
   if (!d || d.status !== "live") return "";
   const hop = d.biggestMoveToday;
   const hopLine = hop
-    ? `Biggest hop: <strong>${esc(hop.tokenSymbol ?? "token")}</strong>${hop.fromDex && hop.toDex ? ` ${esc(hop.fromDex)} → ${esc(hop.toDex)}` : ""}${hop.amountUsd != null ? ` · ${esc(formatUsd(hop.amountUsd))}` : ""}`
+    ? `Biggest hop: <strong>${esc(hop.tokenSymbol ?? "token")}</strong>${hop.fromDex && hop.toDex ? ` · ${esc(routeDescription(hop.fromDex, hop.toDex))}` : ""}${hop.amountUsd != null ? ` · ${esc(formatUsd(hop.amountUsd))}` : ""}`
     : d.baselineOnly
       ? "First snapshot taken — moves show from the next capture."
       : "No moves detected yet today.";
@@ -610,18 +621,21 @@ const KIND_LABELS = {
 
 // Before/after dumbbell: prior tracked reserve -> reserve after the move,
 // only when both figures are real (new-pool events carry the share).
+// Labels anchor to opposite ends of the track (see dumbbellLayout) so
+// they can never overlap, however close the two figures are.
 function dumbbell(ev) {
   if (typeof ev.reserveUsd !== "number" || typeof ev.shareOfPriorTokenReserve !== "number" || ev.shareOfPriorTokenReserve <= 0) return "";
   const before = ev.reserveUsd / ev.shareOfPriorTokenReserve;
   const after = before + ev.reserveUsd;
-  const max = after || 1;
-  const x = (v) => 8 + (v / max) * 244;
-  return `<svg class="dumbbell" viewBox="0 0 260 44" role="img" aria-label="Tracked reserve before ${esc(formatUsd(before))}, after ${esc(formatUsd(after))}">
-    <line x1="${x(before).toFixed(1)}" y1="16" x2="${x(after).toFixed(1)}" y2="16" stroke="#2dd4bf" stroke-width="2.5"/>
-    <circle cx="${x(before).toFixed(1)}" cy="16" r="5" fill="#5d7183"/>
-    <circle cx="${x(after).toFixed(1)}" cy="16" r="5" fill="#2dd4bf"/>
-    <text x="${Math.max(0, x(before) - 44).toFixed(1)}" y="38" text-anchor="start" class="svg-label">${esc(formatUsd(before))} before</text>
-    <text x="${x(after).toFixed(1)}" y="38" text-anchor="end" class="svg-label">${esc(formatUsd(after))} after</text></svg>`;
+  const layout = dumbbellLayout(before, after);
+  if (!layout) return "";
+  return `<svg class="dumbbell" viewBox="0 0 ${layout.width} 46" role="img" aria-label="Tracked reserve before ${esc(formatUsd(before))}, after ${esc(formatUsd(after))}">
+    <line x1="${layout.trackStart}" y1="14" x2="${layout.trackEnd}" y2="14" stroke="#263444" stroke-width="1.5"/>
+    <line x1="${layout.beforeX.toFixed(1)}" y1="14" x2="${layout.afterX.toFixed(1)}" y2="14" stroke="#2dd4bf" stroke-width="2.5"/>
+    <circle cx="${layout.beforeX.toFixed(1)}" cy="14" r="5" fill="#5d7183"/>
+    <circle cx="${layout.afterX.toFixed(1)}" cy="14" r="5" fill="#2dd4bf"/>
+    <text x="${layout.beforeLabel.x}" y="38" text-anchor="${layout.beforeLabel.anchor}" class="svg-label">${esc(formatUsd(before))} before</text>
+    <text x="${layout.afterLabel.x}" y="38" text-anchor="${layout.afterLabel.anchor}" class="svg-label svg-label-after">${esc(formatUsd(after))} after</text></svg>`;
 }
 
 function eventCard(ev, index) {
@@ -638,7 +652,9 @@ function eventCard(ev, index) {
       <span class="tag">${isNew ? "New · Detected" : "Detected"}${ev.source === "fast-scan" ? " · quick scan" : ""}</span>
       <h3 class="event-title">${avatarChip(ev.tokenSymbol ?? token, ev.tokenAddress)}<span>${esc(token)}</span></h3>
       <p class="event-kind">${esc(KIND_LABELS[ev.kind] ?? "Liquidity migration")}</p>
-      ${ev.fromDex || ev.toDex ? `<p class="event-route">${ev.fromDex ? `${dexBadge(ev.fromDex)} ${esc(ev.fromDex)}` : "—"} <span class="route-arrow">→</span> ${ev.toDex ? `${dexBadge(ev.toDex)} ${esc(ev.toDex)}` : "—"}</p>` : ""}
+      ${ev.fromDex || ev.toDex ? `<p class="event-route">${isSameDexRoute(ev.fromDex, ev.toDex)
+        ? `${dexBadge(ev.toDex)} Another pool on ${esc(ev.toDex)}`
+        : `${ev.fromDex ? `${dexBadge(ev.fromDex)} ${esc(ev.fromDex)}` : "—"} <span class="route-arrow">→</span> ${ev.toDex ? `${dexBadge(ev.toDex)} ${esc(ev.toDex)}` : "—"}`}</p>` : ""}
       ${amount ? `<p>Liquidity ${ev.kind === "large-liquidity-remove" ? "removed" : "added"}: <strong>${esc(amount)}</strong></p>` : ""}
       ${!amount && reserve ? `<p>Pool reserve: <strong>${esc(reserve)}</strong></p>` : ""}
       ${dumbbell(ev)}
@@ -1362,7 +1378,7 @@ function render({ preserveScroll = false } = {}) {
         ["pools_tracked", d.poolCount, d.asOf, "CoinGecko API"],
         ["dexes_tracked", d.dexCount, d.asOf, "CoinGecko API"],
         ["detected_moves_today", d.eventsToday ?? "", d.asOf, "CoinGecko API"],
-        ["biggest_hop_today", hop ? `${hop.tokenSymbol ?? hop.tokenAddress} ${hop.fromDex ?? ""} -> ${hop.toDex ?? ""}`.trim() : "none yet today", d.asOf, "CoinGecko API"],
+        ["biggest_hop_today", hop ? `${hop.tokenSymbol ?? hop.tokenAddress} ${routeDescription(hop.fromDex, hop.toDex, " -> ") ?? ""}`.trim() : "none yet today", d.asOf, "CoinGecko API"],
         ["biggest_hop_today_usd", hop?.amountUsd ?? "", d.asOf, "CoinGecko API"],
         ["zombie_share_of_classified", d.zombieShare ?? "", d.asOf, "CoinGecko API"],
         ["pools_created_last_24h", d.newPools24h, d.asOf, "CoinGecko API"],

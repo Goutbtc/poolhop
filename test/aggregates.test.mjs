@@ -90,6 +90,19 @@ test("migration wins/losses count detected events inside each window only", () =
   assert.equal(board.windows.d7.migrationEvents, 2);
 });
 
+test("extra pool on the same DEX is a win only, not also a loss", () => {
+  const curr = fixtureSnapshot({
+    capturedAt: "2026-12-10T10:00:00.000Z",
+    pools: [fixturePool({ address: "P1", dex: "pumpswap" })],
+  });
+  const board = dexShareBoard([curr], [
+    { kind: "new-pool-for-known-token", fromDex: "pumpswap", toDex: "pumpswap", detectedAt: "2026-12-10T09:00:00.000Z" },
+  ]);
+  const swap = board.dexes.find((d) => d.dex === "pumpswap");
+  assert.equal(swap.h24.migrationWins, 1);
+  assert.equal(swap.h24.migrationLosses, 0);
+});
+
 test("zombie classification needs both near-zero volume and txns", () => {
   const at = "2026-12-10T10:00:00.000Z";
   const base = { createdAt: "2026-12-01T10:00:00.000Z" };

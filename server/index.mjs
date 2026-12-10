@@ -328,7 +328,7 @@ const server = createServer(async (req, res) => {
   // The share-card builder is shared verbatim with the browser (pure string
   // functions, no secrets, no data) so cards render identically in tests,
   // on the server, and in the page. Exact-path whitelist only.
-  if (url.pathname === "/lib/sharecard.mjs" || url.pathname === "/lib/ohlcv.mjs" || url.pathname === "/lib/live.mjs") {
+  if (url.pathname === "/lib/sharecard.mjs" || url.pathname === "/lib/ohlcv.mjs" || url.pathname === "/lib/live.mjs" || url.pathname === "/lib/cardlayout.mjs") {
     const body = await readFile(path.join(root, "..", "src", "lib", path.basename(url.pathname)));
     res.writeHead(200, { "content-type": "text/javascript" });
     return res.end(body);
