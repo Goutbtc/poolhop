@@ -128,6 +128,20 @@ the setup is: a second service from this repo, start command
 `NEVER`, and the same variables — but it cannot share this volume, so
 it is not how the demo runs.
 
+Between full captures, a quick scan of new and trending pools runs
+every 2 minutes (4 API credits a scan), so a graduation or a new pool
+usually shows in the feed within about 2 minutes instead of waiting
+for the next full capture. Quick scans are not snapshots: they never
+enter the snapshot folder, and the boards keep using full captures
+only. A move found by a quick scan is marked "quick scan" and the next
+full capture confirms it; the same move never shows twice. The server
+pushes each update to open pages the moment it lands
+(Server-Sent Events at `/api/stream`), with slow polling as a fallback.
+The server counts the API credits it spends; at 70% of the budget the
+quick scan slows to every 5 minutes, at 85% it pauses. Full captures
+keep running either way. Set `POOLHOP_LIVE_UPDATES=0` to turn quick
+scans and push off completely.
+
 Seeding old snapshots onto the volume is optional. The simplest safe
 option is to skip it: the server captures a fresh snapshot on first
 boot and the feed builds history from there, while the local captures
@@ -144,6 +158,9 @@ the service. Never commit snapshot files to git to seed them.
 | `PORT` | No | Railway assigns it. Local default is `4173`. |
 | `POOLHOP_CAPTURE_PAGES` | No | Pool pages per cohort per capture. Default `5`. |
 | `POOLHOP_CAPTURE_LIQ_POOLS` | No | Pools checked for liquidity events per capture. Default `12`. |
+| `POOLHOP_LIVE_UPDATES` | No | Quick scans + push updates. On by default when captures are scheduled; set `0` to switch both off and go back to 15-minute captures with page polling. |
+| `POOLHOP_FAST_SCAN_MINUTES` | No | Quick-scan interval in minutes. Default `2`. |
+| `POOLHOP_CREDIT_BUDGET` | No | API credit budget the guardrail watches. Default `500000`. |
 
 ## How CoinGecko API is used
 

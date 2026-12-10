@@ -14,7 +14,7 @@ import {
 import { chartGeometry, formatPrice } from "/lib/ohlcv.mjs";
 import {
   eventKey, diffNewEvents, medianIntervalMinutes, nextCapture,
-  formatCountdown, formatUpdatedAgo, pollDelayMs,
+  formatCountdown, formatUpdatedAgo, pollDelayMs, sseReconnectDelayMs,
   DEFAULT_CAPTURE_INTERVAL_MINUTES,
 } from "/lib/live.mjs";
 
@@ -31,6 +31,9 @@ let seenEventKeys = null; // null until first feed load
 let freshEventKeys = new Set(); // events first seen on the latest poll
 let captureIntervalMinutes = DEFAULT_CAPTURE_INTERVAL_MINUTES;
 let dataChangedOnLastPoll = false;
+let sseSource = null; // EventSource when push is connected
+let sseFailures = 0;
+let sseReconnectTimer = null;
 let currentRoute = null;
 
 const esc = (v) =>
@@ -445,6 +448,21 @@ function tickStatusBar() {
       : next.state === "due" ? "DUE · CHECKING"
       : "—"
   );
+  const scan = status.live?.fastScan;
+  let scanText = "—";
+  if (scan?.state === "scanning" && scan.effectiveMinutes) {
+    const dueMs = scan.nextScanAt ? Date.parse(scan.nextScanAt) - now : null;
+    scanText = dueMs != null && dueMs > 0
+      ? `every ${scan.effectiveMinutes} min · next ~${formatCountdown(dueMs)}`
+      : `every ${scan.effectiveMinutes} min · scanning soon`;
+  } else if (scan?.state === "slowed-credit-guardrail") {
+    scanText = `slowed to every ${scan.effectiveMinutes} min to save API credits`;
+  } else if (scan?.state === "paused-credit-guardrail") {
+    scanText = "paused to save API credits";
+  } else if (scan?.state === "off") {
+    scanText = "off";
+  }
+  setStatus("[data-status-scan]", scanText);
 }
 
 function updateStatusBar() {
@@ -537,7 +555,26 @@ function schedulePoll() {
   pollTimer = setTimeout(async () => {
     await loadAll();
     schedulePoll();
-  }, pollDelayMs(pollFailures));
+  }, pollDelayMs(pollFailures, { sseConnected: Boolean(sseSource) }));
+}
+
+// Push updates: the server signals the instant a capture or fast scan
+// lands; we refetch once. Reconnect backs off 1s -> 60s so a dropped
+// server is never stormed. Polling above stays as the fallback.
+function connectStream() {
+  if (sseSource || status.live?.sseEnabled === false || typeof EventSource === "undefined") return;
+  const source = new EventSource("/api/stream");
+  sseSource = source;
+  source.addEventListener("hello", () => { sseFailures = 0; });
+  source.addEventListener("update", () => { if (!document.hidden) loadAll(); });
+  source.onerror = () => {
+    source.close();
+    if (sseSource === source) sseSource = null;
+    sseFailures += 1;
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = setTimeout(connectStream, sseReconnectDelayMs(sseFailures));
+    schedulePoll(); // back to 60s polling while push is down
+  };
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -598,7 +635,7 @@ function eventCard(ev, index) {
   const isNew = freshEventKeys.has(eventKey(ev));
   return `
     <article class="card event-card${isNew ? " is-new" : ""}">
-      <span class="tag">${isNew ? "New · Detected" : "Detected"}</span>
+      <span class="tag">${isNew ? "New · Detected" : "Detected"}${ev.source === "fast-scan" ? " · quick scan" : ""}</span>
       <h3 class="event-title">${avatarChip(ev.tokenSymbol ?? token, ev.tokenAddress)}<span>${esc(token)}</span></h3>
       <p class="event-kind">${esc(KIND_LABELS[ev.kind] ?? "Liquidity migration")}</p>
       ${ev.fromDex || ev.toDex ? `<p class="event-route">${ev.fromDex ? `${dexBadge(ev.fromDex)} ${esc(ev.fromDex)}` : "—"} <span class="route-arrow">→</span> ${ev.toDex ? `${dexBadge(ev.toDex)} ${esc(ev.toDex)}` : "—"}</p>` : ""}
@@ -1208,7 +1245,8 @@ const views = {
         <li>If data is stale, the page says so and shows its as-of time. If one endpoint is blocked, only its panel goes down, with the reason shown.</li>
         <li>Every data view carries “Data: CoinGecko API” and an as-of timestamp in WAT.</li>
         <li>Snapshots are append-only. Old captures are never overwritten, so any detected event can be checked against the captures it came from.</li>
-        <li>The page checks for a new capture every minute and updates in place. The next-capture countdown in the status bar is an estimate from the capture interval. Numbers only change when a real new snapshot arrives. If the connection drops, the last good data stays on screen and the status bar says so.</li>
+        <li>Between full captures, a quick scan of new and trending pools runs every 2 minutes, so a graduation or a new pool usually shows within about 2 minutes instead of waiting for the next full capture. Quick-scan moves are marked as detected, same as full-capture ones, and the next full capture confirms them. The server pushes each update to this page the moment it lands. Numbers only change when real new data arrives. If the connection drops, the last good data stays on screen and the status bar says so.</li>
+        <li>API credits are counted as the server spends them. If spending ever gets close to the budget, the quick scan slows down, then pauses. Full captures keep running either way, and the status bar says which mode the scan is in.</li>
       </ul>
       ${attribution()}
     </section>`,
@@ -1433,4 +1471,4 @@ function animateDigestNumbers() {
 
 window.addEventListener("hashchange", () => render());
 render();
-loadAll({ initial: true }).then(schedulePoll);
+loadAll({ initial: true }).then(() => { connectStream(); schedulePoll(); });

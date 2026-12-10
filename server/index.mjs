@@ -16,7 +16,14 @@ import { computeInsights } from "../src/lib/insights.mjs";
 import { trailFromApi } from "../src/lib/transform.mjs";
 import { ohlcvFromApi, OHLCV_TIMEFRAMES } from "../src/lib/ohlcv.mjs";
 import { recapShareCardSvg } from "../src/lib/sharecard.mjs";
-import { captureSnapshot, captureDue, resolveSnapshotDir } from "../src/lib/capture.mjs";
+import { captureSnapshot, resolveSnapshotDir } from "../src/lib/capture.mjs";
+import {
+  liveUpdatesEnabled, fastScanMinutes, resolveFastScanDir, fetchFastScan,
+  detectFastEvents, mergeEvents, moveKey, guardrailMode, effectiveFastMinutes,
+  decideCaptureAction, loadFastState, saveFastState, minimalPool,
+  emptyFastState, DEFAULT_CREDIT_BUDGET,
+} from "../src/lib/fastscan.mjs";
+import { SseHub, sseHeaders } from "../src/lib/sse.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -41,6 +48,52 @@ const snapshotDir = resolveSnapshotDir(path.join(root, ".."));
 const port = Number(process.env.PORT ?? 4173);
 const host = process.env.HOST ?? "0.0.0.0";
 const client = new CoinGeckoClient();
+// Option B live updates (fast scans + SSE), flag-gated. Captures use a
+// no-cache client so a scan never diffs against a cached response.
+const liveEnabled = liveUpdatesEnabled();
+const captureClient = new CoinGeckoClient({ cacheMs: 0 });
+const fastScanDir = resolveFastScanDir(snapshotDir);
+const sseHub = new SseHub();
+let fastState = emptyFastState();
+let fastStateLoaded = false;
+async function ensureFastState() {
+  if (!fastStateLoaded) {
+    fastState = await loadFastState(fastScanDir);
+    fastStateLoaded = true;
+  }
+  return fastState;
+}
+const creditBudget = Number(process.env.POOLHOP_CREDIT_BUDGET ?? DEFAULT_CREDIT_BUDGET) || DEFAULT_CREDIT_BUDGET;
+function creditEstimate() {
+  return fastState.creditsUsed + client.callsMade;
+}
+function liveStatus() {
+  const guard = guardrailMode({ creditsUsed: creditEstimate(), budget: creditBudget });
+  const configured = fastScanMinutes();
+  const effective = liveEnabled ? effectiveFastMinutes({ configuredMinutes: configured, mode: guard.mode }) : 0;
+  const lastFastMs = fastState.lastScanAt ? Date.parse(fastState.lastScanAt) : null;
+  return {
+    enabled: liveEnabled,
+    sseEnabled: liveEnabled,
+    fastScan: {
+      enabled: liveEnabled && effective > 0,
+      configuredMinutes: configured,
+      effectiveMinutes: effective,
+      lastScanAt: fastState.lastScanAt,
+      nextScanAt: effective > 0 && lastFastMs
+        ? new Date(lastFastMs + effective * 60_000).toISOString() : null,
+      state: !liveEnabled ? "off" : guard.mode === "off" ? "paused-credit-guardrail"
+        : guard.mode === "slow" ? "slowed-credit-guardrail" : "scanning",
+    },
+    credits: {
+      estimatedUsed: creditEstimate(),
+      budget: creditBudget,
+      fraction: guard.fraction,
+      mode: guard.mode,
+      note: "Estimate from API calls this server has made; 1 credit per call.",
+    },
+  };
+}
 
 // Snapshot cache keyed by file list + mtimes. Without it every 60s poll
 // re-read and re-parsed every capture (~200KB each, ~480 by freeze =
@@ -65,6 +118,14 @@ function eventsFrom(snapshots) {
   if (snapshots.length === 1) events.push(...detectMigrations(null, snapshots[0]));
   events.sort((a, b) => Date.parse(b.detectedAt) - Date.parse(a.detectedAt));
   return events;
+}
+
+// Feed events = full-snapshot record + fast-scan events the full record
+// has not caught up with yet. Boards/digest maths still read snapshots
+// only; fast pools never enter those calculations.
+async function mergedEventsFrom(snapshots) {
+  await ensureFastState();
+  return mergeEvents(eventsFrom(snapshots), fastState.events);
 }
 
 const MIME = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png" };
@@ -105,18 +166,35 @@ const server = createServer(async (req, res) => {
 
   if (url.pathname === "/api/status") {
     const latest = await readLatestSnapshot(snapshotDir).catch(() => null);
+    await ensureFastState();
     return json(res, 200, {
       ...client.status(),
       latestSnapshotAt: latest?.capturedAt ?? null,
+      latestFastScanAt: fastState.lastScanAt,
+      live: liveStatus(),
       attribution: "Data: CoinGecko API",
     });
+  }
+
+  // SSE push: a small signal when a capture/fast scan lands; the browser
+  // refetches the JSON views. Flag off -> 404, browser keeps polling.
+  if (url.pathname === "/api/stream") {
+    if (!liveEnabled) return json(res, 404, { ok: false, status: "live-updates-off" });
+    if (sseHub.size >= sseHub.maxClients) {
+      return json(res, 503, { ok: false, status: "stream-full", error: "Too many live connections; polling instead." });
+    }
+    res.writeHead(200, sseHeaders());
+    sseHub.add(res);
+    res.write(`event: hello\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`);
+    req.on("close", () => sseHub.remove(res));
+    return;
   }
 
   // Snapshot-derived views. These read only local, timestamped captures —
   // with no captures yet they report waiting, never sample data.
   if (url.pathname === "/api/feed" || url.pathname === "/api/boards") {
     const snapshots = await loadSnapshots();
-    const events = eventsFrom(snapshots);
+    const events = await mergedEventsFrom(snapshots);
     const latest = snapshots[snapshots.length - 1] ?? null;
     if (url.pathname === "/api/feed") {
       return json(res, 200, {
@@ -125,7 +203,9 @@ const server = createServer(async (req, res) => {
         asOf: latest?.capturedAt ?? null,
         cohort: latest?.cohort ?? null,
         snapshotCount: snapshots.length,
-        baselineOnly: snapshots.length < 2,
+        baselineOnly: snapshots.length < 2 && !events.length,
+        latestFastScanAt: fastState.lastScanAt,
+        live: liveStatus(),
         events: events.slice(0, 100),
         insights: computeInsights(snapshots, events),
         attribution: "Data: CoinGecko API",
@@ -216,7 +296,7 @@ const server = createServer(async (req, res) => {
   // first capture exists — never a placeholder card.
   if (url.pathname === "/og.svg") {
     const snapshots = await loadSnapshots();
-    const events = eventsFrom(snapshots);
+    const events = await mergedEventsFrom(snapshots);
     try {
       const svg = recapShareCardSvg(computeInsights(snapshots, events).digest, events);
       res.writeHead(200, { "content-type": "image/svg+xml" });
@@ -278,7 +358,27 @@ server.listen(port, host, () => {
   console.log(`PoolHop running at http://${host}:${port}`);
   console.log(client.connected ? "CoinGecko key: configured (server-side)." : "CoinGecko key: not set — honest waiting states shown.");
   startCaptureScheduler();
+  startSnapshotWatcher();
 });
+
+// External captures (e.g. a local cron writing snapshots beside a dev
+// server) also push live: watch the snapshot file list and broadcast
+// when it changes. Our own captures broadcast directly and update the
+// shared signature so they never double-fire here.
+let lastSnapshotSignature = null;
+function startSnapshotWatcher() {
+  if (!liveEnabled) return;
+  const check = async () => {
+    const names = await listSnapshots(snapshotDir).catch(() => []);
+    const signature = names.join("|");
+    if (lastSnapshotSignature != null && signature !== lastSnapshotSignature) {
+      sseHub.broadcast("update", { reason: "full-capture", at: new Date().toISOString() });
+    }
+    lastSnapshotSignature = signature;
+  };
+  check();
+  setInterval(check, 5_000).unref();
+}
 
 // Optional in-process capture schedule for hosting
 // (POOLHOP_CAPTURE_INTERVAL_MINUTES=15 on Railway). A separate cron
@@ -287,6 +387,12 @@ server.listen(port, host, () => {
 // so local runs and judge clones never call the API unasked. A capture
 // only runs when the latest snapshot is at least one interval old, so
 // restarts and redeploys do not create duplicates.
+//
+// Option B: between full captures, a lean fast scan (new + trending,
+// 2 pages each, 4 credits) runs every POOLHOP_FAST_SCAN_MINUTES
+// (default 2) unless POOLHOP_LIVE_UPDATES=0. One shared lock means a
+// fast scan and a full capture never overlap; full wins the tick.
+// Either landing broadcasts an SSE update to connected browsers.
 function startCaptureScheduler() {
   const intervalMinutes = Number(process.env.POOLHOP_CAPTURE_INTERVAL_MINUTES ?? 0);
   if (!intervalMinutes || intervalMinutes <= 0) return;
@@ -296,33 +402,97 @@ function startCaptureScheduler() {
   }
   let running = false;
   let failures = 0;
-  let nextAttemptAt = 0;
+  let pausedUntilMs = 0;
+
+  const broadcastUpdate = (reason, extra = {}) => {
+    if (liveEnabled) sseHub.broadcast("update", { reason, at: new Date().toISOString(), ...extra });
+  };
+
+  async function runFullCapture() {
+    const { snapshot, apiCalls } = await captureSnapshot(captureClient, snapshotDir, {
+      pages: Number(process.env.POOLHOP_CAPTURE_PAGES ?? 5),
+      liqPools: Number(process.env.POOLHOP_CAPTURE_LIQ_POOLS ?? 12),
+    });
+    await ensureFastState();
+    fastState.creditsUsed += apiCalls;
+    // Seen fast pools are now part of the full record; start fresh so
+    // the next fast diff is against this baseline.
+    fastState.seenPools = [];
+    fastState = await saveFastState(fastScanDir, fastState);
+    console.log(`Snapshot captured: ${snapshot.pools.length} pools at ${snapshot.capturedAt} (${apiCalls} credits)`);
+    broadcastUpdate("full-capture", { snapshotAt: snapshot.capturedAt });
+  }
+
+  async function runFastScan() {
+    await ensureFastState();
+    const baseline = await readLatestSnapshot(snapshotDir).catch(() => null);
+    const { pools, apiCalls } = await fetchFastScan(captureClient);
+    const scannedAt = new Date().toISOString();
+    const snapshots = await loadSnapshots();
+    const knownMoveKeys = new Set([
+      ...eventsFrom(snapshots).map(moveKey),
+      ...fastState.events.map(moveKey),
+    ]);
+    const fresh = detectFastEvents({
+      baseline,
+      priorFastPools: fastState.seenPools,
+      scanPools: pools,
+      knownMoveKeys,
+      scannedAt,
+    });
+    const seenByAddress = new Map(fastState.seenPools.map((p) => [p.address, p]));
+    for (const p of pools) seenByAddress.set(p.address, minimalPool(p));
+    fastState.seenPools = [...seenByAddress.values()];
+    fastState.events = [...fastState.events, ...fresh];
+    fastState.lastScanAt = scannedAt;
+    fastState.creditsUsed += apiCalls;
+    fastState = await saveFastState(fastScanDir, fastState);
+    console.log(`Fast scan: ${pools.length} pools, ${fresh.length} new move(s) at ${scannedAt} (${apiCalls} credits)`);
+    broadcastUpdate("fast-scan", { scannedAt, newEvents: fresh.length });
+  }
+
   const tick = async () => {
-    if (running || Date.now() < nextAttemptAt) return;
+    if (running) return;
+    const latest = await readLatestSnapshot(snapshotDir).catch(() => null);
+    await ensureFastState();
+    const guard = guardrailMode({ creditsUsed: creditEstimate(), budget: creditBudget });
+    const effectiveFast = liveEnabled
+      ? effectiveFastMinutes({ configuredMinutes: fastScanMinutes(), mode: guard.mode }) : 0;
+    const action = decideCaptureAction({
+      nowMs: Date.now(),
+      running,
+      pausedUntilMs,
+      lastFullAtMs: latest ? Date.parse(latest.capturedAt) : null,
+      fullIntervalMinutes: intervalMinutes,
+      lastFastAtMs: fastState.lastScanAt ? Date.parse(fastState.lastScanAt) : null,
+      fastIntervalMinutes: effectiveFast,
+    });
+    if (action === "none") return;
     running = true;
     try {
-      const latest = await readLatestSnapshot(snapshotDir).catch(() => null);
-      if (captureDue(latest?.capturedAt ?? null, Date.now(), intervalMinutes)) {
-        const captureClient = new CoinGeckoClient({ cacheMs: 0 });
-        const { snapshot } = await captureSnapshot(captureClient, snapshotDir, {
-          pages: Number(process.env.POOLHOP_CAPTURE_PAGES ?? 5),
-          liqPools: Number(process.env.POOLHOP_CAPTURE_LIQ_POOLS ?? 12),
-        });
-        failures = 0;
-        console.log(`Snapshot captured: ${snapshot.pools.length} pools at ${snapshot.capturedAt}`);
-      }
+      if (action === "full") await runFullCapture();
+      else await runFastScan();
+      failures = 0;
+      // Our own capture changed the file list; do not rebroadcast it.
+      lastSnapshotSignature = (await listSnapshots(snapshotDir).catch(() => [])).join("|");
     } catch (err) {
-      // A failed capture must never take the site down. Back off doubling
-      // (5m, 10m, 20m... cap 60m) so a 429/outage is not hammered every tick.
+      // A failed capture/scan must never take the site down. Back off
+      // doubling (5m, 10m, 20m... cap 60m); a 429 pauses everything.
       failures += 1;
       const backoffMs = Math.min(60, 5 * 2 ** (failures - 1)) * 60_000;
-      nextAttemptAt = Date.now() + backoffMs;
-      console.error(`Snapshot capture failed: ${err.message} (retry in ${backoffMs / 60000}m)`);
+      pausedUntilMs = Date.now() + backoffMs;
+      if (err.apiCalls) {
+        await ensureFastState();
+        fastState.creditsUsed += err.apiCalls;
+        fastState = await saveFastState(fastScanDir, fastState).catch(() => fastState);
+      }
+      console.error(`${action === "full" ? "Snapshot capture" : "Fast scan"} failed: ${err.message} (retry in ${backoffMs / 60000}m)`);
     } finally {
       running = false;
     }
   };
-  console.log(`Capture schedule: every ${intervalMinutes} minutes into ${snapshotDir}`);
+  console.log(`Capture schedule: full every ${intervalMinutes} minutes into ${snapshotDir}` +
+    (liveEnabled ? `; fast scan every ${fastScanMinutes()} minutes; SSE push on` : "; live updates off"));
   tick();
-  setInterval(tick, Math.min(intervalMinutes, 5) * 60_000).unref();
+  setInterval(tick, 15_000).unref();
 }

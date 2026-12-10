@@ -4,6 +4,8 @@
 // when a real new snapshot arrives.
 
 export const POLL_INTERVAL_MS = 60_000;
+// With SSE connected, polling is only a safety net.
+export const FALLBACK_POLL_INTERVAL_MS = 5 * 60_000;
 export const DEFAULT_CAPTURE_INTERVAL_MINUTES = 15;
 
 /** Stable identity for a detected event (detector emits no id field). */
@@ -80,7 +82,16 @@ export function formatUpdatedAgo(lastOkMs, nowMs) {
 }
 
 /** Poll delay: 60s normally, doubling on consecutive failures, cap 5 min. */
-export function pollDelayMs(consecutiveFailures) {
+export function pollDelayMs(consecutiveFailures, { sseConnected = false } = {}) {
+  if (sseConnected && (!consecutiveFailures || consecutiveFailures < 1)) {
+    return FALLBACK_POLL_INTERVAL_MS;
+  }
   if (!consecutiveFailures || consecutiveFailures < 1) return POLL_INTERVAL_MS;
   return Math.min(5 * 60_000, POLL_INTERVAL_MS * 2 ** (consecutiveFailures - 1));
+}
+
+/** SSE reconnect delay: 1s doubling to a 60s cap, so no reconnect storm. */
+export function sseReconnectDelayMs(consecutiveFailures) {
+  if (!consecutiveFailures || consecutiveFailures < 1) return 1_000;
+  return Math.min(60_000, 1_000 * 2 ** (consecutiveFailures - 1));
 }

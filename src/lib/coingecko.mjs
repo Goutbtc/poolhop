@@ -33,6 +33,9 @@ export class CoinGeckoClient {
     this.cache = new Map();
     this.timeoutMs = timeoutMs;
     this.maxCacheEntries = maxCacheEntries;
+    // Estimated credits spent by this client: 1 per real API call.
+    // Cache hits are free and do not count.
+    this.callsMade = 0;
   }
 
   get connected() {
@@ -56,6 +59,7 @@ export class CoinGeckoClient {
     }
     const hit = this.cache.get(pathname);
     if (hit && Date.now() - hit.at < this.cacheMs) return hit.result;
+    this.callsMade += 1;
     try {
       const res = await this.fetchImpl(`${COINGECKO_BASE}${pathname}`, {
         headers: { "x-cg-pro-api-key": this.apiKey, accept: "application/json" },
