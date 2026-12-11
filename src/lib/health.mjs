@@ -114,10 +114,15 @@ export function liquidityHealthScore(input = {}) {
   const partial = scored.length < components.length || (input.missingInputs?.length ?? 0) > 0;
   const score = maxAvailable > 0 ? Math.round((earned / maxAvailable) * 1000) / 10 : null;
 
+  const suspiciousPoolCount = input.suspiciousPoolCount ?? 0;
   return {
     score, // 0–100, or null when nothing could be scored
     partial,
-    label: score == null ? "insufficient data" : partial ? "partial score — some inputs missing" : "full score",
+    label: (score == null ? "insufficient data" : partial ? "partial score — some inputs missing" : "full score") +
+      (suspiciousPoolCount
+        ? `; ${suspiciousPoolCount} suspicious-reserve pool(s) excluded from the score inputs`
+        : ""),
+    suspiciousPoolCount,
     components,
   };
 }

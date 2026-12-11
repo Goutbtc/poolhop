@@ -204,6 +204,7 @@ export function minimalPool(p) {
   return {
     address: p.address, dex: p.dex, tokenAddress: p.tokenAddress,
     tokenSymbol: p.tokenSymbol ?? null, reserveUsd: p.reserveUsd ?? null,
+    volume24hUsd: p.volume24hUsd ?? null,
     launchpad: p.launchpad ?? null,
   };
 }

@@ -118,6 +118,19 @@ test("filename is dated and slugged; formatUsd never invents a value", () => {
   assert.equal(formatUsd(2_500_000), "$2.50M");
 });
 
+test("formatUsd scales M to B to T at the right boundaries", () => {
+  assert.equal(formatUsd(2_840_000), "$2.84M");
+  assert.equal(formatUsd(999_900_000), "$999.90M");
+  assert.equal(formatUsd(999_990_000), "$999.99M");
+  assert.equal(formatUsd(1_000_000_000), "$1.00B");
+  assert.equal(formatUsd(1_044_820_000), "$1.04B");
+  assert.equal(formatUsd(1_500_000_000_000), "$1.50T");
+  assert.equal(formatUsd(-1_044_820_000), "$-1.04B");
+  assert.equal(formatUsd(0), "$0");
+  assert.equal(formatUsd(9_999), "$9,999");
+  assert.equal(formatUsd(52_500), "$52.5k");
+});
+
 test("every card type carries the fancy frame: watermark, floating badge, lettering, no external refs", () => {
   const health = liquidityHealthScore({ pools: [{ reserveUsd: 50_000 }], fdvUsd: 250_000 });
   const cards = [

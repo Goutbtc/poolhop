@@ -7,6 +7,7 @@
 
 import { liquidityHealthScore } from "./health.mjs";
 import { holdersTrendFromApi } from "./ohlcv.mjs";
+import { suspicionOf, summarizeSuspicious, countablePools } from "./suspicion.mjs";
 
 export const num = (v) => {
   if (v == null || v === "") return null;
@@ -129,17 +130,22 @@ export function trailFromApi(address, { poolsBody = null, infoBody = null, dataB
   // (Verified live 2026-12-10: token data total_reserve_in_usd can be
   // smaller than the top pool's reserve, so mixing the two produced
   // shares over 100%. The API total is still reported on the token.)
-  const poolReserveSumUsd = pools.some((p) => p.reserveUsd != null)
-    ? pools.reduce((sum, p) => sum + (p.reserveUsd ?? 0), 0)
+  // Suspicious-reserve pools are listed and labelled, but their reserve
+  // is excluded from the token total, shares, fragmentation and score.
+  const countable = countablePools(pools);
+  const suspicious = summarizeSuspicious(pools);
+  const poolReserveSumUsd = countable.length
+    ? countable.reduce((sum, p) => sum + p.reserveUsd, 0)
     : null;
   const totalReserveUsd = poolReserveSumUsd ?? num(data.total_reserve_in_usd);
   const sumPools = (key) =>
-    pools.some((p) => p[key] != null) ? pools.reduce((s, p) => s + (p[key] ?? 0), 0) : null;
+    countable.some((p) => p[key] != null) ? countable.reduce((s, p) => s + (p[key] ?? 0), 0) : null;
 
   const holdersTrend = holdersTrendFromApi(holdersBody);
 
   const health = liquidityHealthScore({
-    pools,
+    pools: countable,
+    suspiciousPoolCount: suspicious.suspiciousPools,
     totalReserveUsd,
     fdvUsd: num(data.fdv_usd) ?? pools[0]?.fdvUsd ?? null,
     volume24hUsd: num(data.volume_usd?.h24) ?? sumPools("volume24hUsd"),
@@ -162,7 +168,10 @@ export function trailFromApi(address, { poolsBody = null, infoBody = null, dataB
       : null,
   });
 
-  const verdict = verdictLine(pools, totalReserveUsd, launchpad, holdersTrend);
+  const baseVerdict = verdictLine(countable, totalReserveUsd, launchpad, holdersTrend);
+  const verdict = suspicious.suspiciousPools
+    ? `${baseVerdict ? `${baseVerdict} ` : ""}${suspicious.suspiciousPools} pool(s) flagged suspicious reserve (reserve far above trading activity, likely inflated) and excluded from these totals.`
+    : baseVerdict;
   return {
     ok: pools.length > 0 || Boolean(info.symbol || data.symbol),
     status: "live",
@@ -176,6 +185,8 @@ export function trailFromApi(address, { poolsBody = null, infoBody = null, dataB
       fdvUsd: num(data.fdv_usd),
       marketCapUsd: num(data.market_cap_usd),
       totalReserveUsd,
+      suspiciousPools: suspicious.suspiciousPools,
+      suspiciousReserveUsd: suspicious.suspiciousReserveUsd,
       apiTotalReserveUsd: num(data.total_reserve_in_usd),
       volume24hUsd: num(data.volume_usd?.h24),
       holderCount: num(info.holders?.count),
@@ -198,11 +209,12 @@ export function trailFromApi(address, { poolsBody = null, infoBody = null, dataB
     },
     pools: pools.map((p) => ({
       ...p,
+      suspicion: suspicionOf(p),
       shareOfTokenReserve:
-        p.reserveUsd != null && totalReserveUsd > 0 ? p.reserveUsd / totalReserveUsd : null,
+        !suspicionOf(p) && p.reserveUsd != null && totalReserveUsd > 0 ? p.reserveUsd / totalReserveUsd : null,
       explorerUrl: `https://solscan.io/account/${p.address}`,
     })),
-    fragmentation: fragmentationOf(pools, totalReserveUsd),
+    fragmentation: fragmentationOf(countable, totalReserveUsd),
     health,
     verdict,
     panels: {

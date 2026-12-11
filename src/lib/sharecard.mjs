@@ -46,8 +46,11 @@ export function escapeXml(value) {
 
 export function formatUsd(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
-  if (Math.abs(value) >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
-  if (Math.abs(value) >= 10_000) return `$${(value / 1_000).toFixed(1)}k`;
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000_000_000) return `$${(value / 1_000_000_000_000).toFixed(2)}T`;
+  if (abs >= 999_995_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
+  if (abs >= 10_000) return `$${(value / 1_000).toFixed(1)}k`;
   return `$${value.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 }
 
@@ -189,9 +192,12 @@ export function migrationShareCardSvg(event) {
   }
   const evidence = (event.evidence ?? []).find((e) => e.poolAddress);
   if (evidence) rows.push(`Evidence pool: ${shortAddress(evidence.poolAddress)}${evidence.dex ? ` (${evidence.dex})` : ""}`);
+  if (event.suspicion) rows.push("⚠ Suspicious reserve: far above trading activity, likely inflated.");
   rows.push("Marked as detected. You can check it from the evidence pool address.");
 
-  const body = rows.map((r, i) => line(344 + i * 42, r, i === 0 ? 30 : 25, i === 0 ? "#e6edf3" : "#c3d0dc", i === 0 ? "600" : "500")).join("\n");
+  const body = rows.slice(0, 5).map((r, i) => line(344 + i * 42, r, i === 0 ? 30 : 25,
+    r.startsWith("⚠") ? "#fbbf24" : i === 0 ? "#e6edf3" : "#c3d0dc",
+    i === 0 || r.startsWith("⚠") ? "600" : "500")).join("\n");
   return frame({
     eyebrow: `${kindLabel} · detected`,
     title: token.length > 34 ? `${token.slice(0, 33)}…` : token,
@@ -215,6 +221,9 @@ export function healthShareCardSvg({ tokenSymbol, tokenAddress, health, asOf } =
   const rows = [
     line(348, `Liquidity Health Score: ${health.score.toFixed(1)} / 100`, 34, "#e6edf3", "600"),
     line(394, health.partial ? "Partial score. Some inputs are missing, and they are named below." : "Full score. All five parts had data.", 23, "#8b9bab"),
+    ...(health.suspiciousPoolCount
+      ? [line(420, `⚠ ${health.suspiciousPoolCount} suspicious-reserve pool(s) excluded from score inputs.`, 21, "#fbbf24", "600")]
+      : []),
   ];
   (health.components ?? []).slice(0, 5).forEach((c, i) => {
     const y = 440 + i * 20;
@@ -246,6 +255,9 @@ export function recapShareCardSvg(digest, events = []) {
   const rows = [];
   const reserve = formatUsd(digest.trackedReserveUsd);
   if (reserve) rows.push(`Tracked reserve: ${reserve} across ${digest.poolCount} pools · ${digest.dexCount} DEXes`);
+  if (digest.suspiciousPools) {
+    rows.push(`⚠ ${digest.suspiciousPools} suspicious pool(s) excluded (${formatUsd(digest.suspiciousReserveUsd) ?? "reserve unknown"} claimed).`);
+  }
   if (typeof digest.zombieShare === "number") {
     rows.push(`Zombie liquidity: ${(digest.zombieShare * 100).toFixed(1)}% of classified reserve`);
   }
@@ -265,7 +277,7 @@ export function recapShareCardSvg(digest, events = []) {
   if (hop) {
     const amount = formatUsd(hop.amountUsd);
     const route = hop.fromDex && hop.toDex ? routeDescription(hop.fromDex, hop.toDex) : KIND_LABELS[hop.kind] ?? "liquidity move";
-    rows.push(`Biggest hop${movesToday != null ? " today" : ""}: ${hop.tokenSymbol ?? shortAddress(hop.tokenAddress)} · ${route}${amount ? ` (${amount})` : ""}`);
+    rows.push(`Biggest hop${movesToday != null ? " today" : ""}: ${hop.tokenSymbol ?? shortAddress(hop.tokenAddress)} · ${route}${amount ? ` (${amount})` : ""}${hop.suspicion ? " ⚠ suspicious reserve" : ""}`);
   } else if (movesToday === 0 && !digest.baselineOnly) {
     rows.push("No biggest hop to show — nothing has moved yet today.");
   }
@@ -276,11 +288,13 @@ export function recapShareCardSvg(digest, events = []) {
   for (const ev of top) {
     if (hop && ev.tokenAddress === hop.tokenAddress && ev.detectedAt === hop.detectedAt) continue;
     const amount = formatUsd(ev.amountUsd ?? ev.reserveUsd);
-    rows.push(`• ${ev.tokenSymbol ?? shortAddress(ev.tokenAddress)} — ${KIND_LABELS[ev.kind] ?? "liquidity move"}${amount ? ` (${amount})` : ""}`);
+    rows.push(`• ${ev.tokenSymbol ?? shortAddress(ev.tokenAddress)} — ${KIND_LABELS[ev.kind] ?? "liquidity move"}${amount ? ` (${amount})` : ""}${ev.suspicion ? " ⚠ suspicious reserve" : ""}`);
   }
   if (digest.newPools24h != null) rows.push(`Pools created in the last 24h: ${digest.newPools24h}`);
   const body = rows.slice(0, 6)
-    .map((r, i) => line(344 + i * 42, r, i === 0 ? 29 : 25, i === 0 ? "#e6edf3" : "#c3d0dc", i === 0 ? "600" : "500"))
+    .map((r, i) => line(344 + i * 42, r, i === 0 ? 29 : 25,
+      r.startsWith("⚠") ? "#fbbf24" : i === 0 ? "#e6edf3" : "#c3d0dc",
+      i === 0 || r.startsWith("⚠") ? "600" : "500"))
     .join("\n");
   return frame({
     eyebrow: "Today in liquidity · detected",

@@ -79,6 +79,13 @@ const pairCell = ({ symbol, quote, sub, address }) => `
   <span class="pair-cell">${avatarChip(symbol, address)}
     <span class="pair-text"><span class="pair-main">${esc(symbol ?? "—")}${quote ? ` <span class="pair-quote">/ ${esc(quote)}</span>` : ""}</span>
     ${sub ? `<span class="pair-sub">${esc(sub)}</span>` : ""}</span></span>`;
+// Suspicious-reserve badge: shown wherever a flagged pool/move appears.
+const suspicionBadge = (suspicion) => suspicion
+  ? ` <span class="suspicion-badge" title="${esc(suspicion.reason ?? "Reserve far above trading activity — likely inflated. Excluded from totals.")}">⚠ Suspicious reserve</span>`
+  : "";
+const suspiciousNote = (count, amountUsd) => count
+  ? `${count} suspicious pool${count === 1 ? "" : "s"} excluded from totals (${esc(formatUsd(amountUsd) ?? "reserve unknown")} claimed reserve — far above trading activity, likely inflated).`
+  : "";
 const compactInt = (n) => typeof n === "number"
   ? n.toLocaleString("en-US", { notation: n >= 100000 ? "compact" : "standard", maximumFractionDigits: 1 })
   : "—";
@@ -238,13 +245,14 @@ function digestStrip() {
   return `<section class="digest" aria-label="Today in liquidity">
     <p class="eyebrow">Today in liquidity · ${esc(formatAsOfWat(d.asOf))}</p>
     <div class="digest-grid">
-      ${stat(formatUsd(d.trackedReserveUsd) ?? "—", `tracked reserve · ${d.poolCount} pools · ${d.dexCount} DEXes`, sparkline(series?.reserve, { label: "tracked reserve" }))}
+      ${stat(formatUsd(d.trackedReserveUsd) ?? "—", `tracked reserve · ${d.poolCount} pools · ${d.dexCount} DEXes${d.suspiciousPools ? ` · ${d.suspiciousPools} suspicious excluded` : ""}`, sparkline(series?.reserve, { label: "tracked reserve" }))}
       ${stat(d.zombieShare != null ? pct(d.zombieShare) : "—", "zombie share of classified reserve", sparkline(series?.zombie, { label: "zombie share" }))}
       ${stat(String(d.eventsDetected), d.baselineOnly ? "detected moves (first snapshot taken; comparisons start with the next one)" : "detected moves")}
       ${stat(String(d.newPools24h), "pools in this cohort created in the last 24h")}
     </div>
+    ${d.suspiciousPools ? `<p class="board-note suspicion-note">⚠ ${suspiciousNote(d.suspiciousPools, d.suspiciousReserveUsd)}</p>` : ""}
     ${d.biggestMove ? `<p class="board-note">Largest detected move: <strong>${esc(d.biggestMove.tokenSymbol ?? "token")}</strong>
-      ${esc(KIND_LABELS[d.biggestMove.kind] ?? d.biggestMove.kind)}${d.biggestMove.amountUsd != null ? ` · ${esc(formatUsd(d.biggestMove.amountUsd))}` : ""}.</p>` : ""}
+      ${esc(KIND_LABELS[d.biggestMove.kind] ?? d.biggestMove.kind)}${d.biggestMove.amountUsd != null ? ` · ${esc(formatUsd(d.biggestMove.amountUsd))}` : ""}${suspicionBadge(d.biggestMove.suspicion)}.</p>` : ""}
   </section>`;
 }
 
@@ -265,6 +273,7 @@ function flowPanel() {
     <div class="highlight-head"><p class="eyebrow">Where liquidity moved</p>
     <span class="highlight-chip">${routes} route${routes === 1 ? "" : "s"}</span></div>
     ${alluvialSvg(ins.flow)}
+    ${ins.flow.suspiciousEvents ? `<p class="board-note suspicion-note">⚠ ${ins.flow.suspiciousEvents} route(s) involve a suspicious-reserve pool; their claimed amounts do not size the ribbons.</p>` : ""}
   </section>`;
 }
 
@@ -275,7 +284,7 @@ function recapPanel() {
   if (!d || d.status !== "live") return "";
   const hop = d.biggestMoveToday;
   const hopLine = hop
-    ? `Biggest hop: <strong>${esc(hop.tokenSymbol ?? "token")}</strong>${hop.fromDex && hop.toDex ? ` · ${esc(routeDescription(hop.fromDex, hop.toDex))}` : ""}${hop.amountUsd != null ? ` · ${esc(formatUsd(hop.amountUsd))}` : ""}`
+    ? `Biggest hop: <strong>${esc(hop.tokenSymbol ?? "token")}</strong>${hop.fromDex && hop.toDex ? ` · ${esc(routeDescription(hop.fromDex, hop.toDex))}` : ""}${hop.amountUsd != null ? ` · ${esc(formatUsd(hop.amountUsd))}` : ""}${suspicionBadge(hop.suspicion)}`
     : d.baselineOnly
       ? "First snapshot taken — moves show from the next capture."
       : "No moves detected yet today.";
@@ -292,6 +301,7 @@ function recapPanel() {
         <p><strong>${d.zombieShare != null ? pct(d.zombieShare) : "—"}</strong><span>zombie share</span></p>
       </div>
       <p class="recap-line">${hopLine}</p>
+      ${d.suspiciousPools ? `<p class="recap-line suspicion-note">⚠ ${suspiciousNote(d.suspiciousPools, d.suspiciousReserveUsd)}</p>` : ""}
       <div class="recap-foot">
         <span class="recap-credit">PoolHop · Data: CoinGecko API</span>
         <span class="recap-actions">
@@ -350,7 +360,7 @@ function marketBoardSection() {
   const rows = marketRows().map((p, i) => `
     <tr class="market-row" ${p.tokenAddress ? `data-trail-token="${esc(p.tokenAddress)}" tabindex="0" title="Open token trail"` : ""}>
       <td class="rank-cell">#${i + 1}</td>
-      <td class="token-cell">${dexBadge(p.dex)}${pairCell({ symbol: p.tokenSymbol, quote: quoteOf(p), address: p.tokenAddress })}</td>
+      <td class="token-cell">${dexBadge(p.dex)}${pairCell({ symbol: p.tokenSymbol, quote: quoteOf(p), address: p.tokenAddress })}${suspicionBadge(p.suspicion)}</td>
       <td>${mcapCell(p.marketCapUsd, p.fdvUsd)}</td>
       <td>${priceCell(p.priceUsd)}</td>
       <td class="age-cell">${ageLabel(p.ageHours)}</td>
@@ -377,7 +387,8 @@ function marketBoardSection() {
     <p class="board-note">Top 25 of ${m.poolCount} tracked pools, as of ${esc(formatAsOfWat(m.asOf))}.
     Trending and New pools are the cohorts CoinGecko surfaced at capture time. MCAP falls back to FDV
     where market cap is not reported. A dash means CoinGecko did not return that field for the pool.
-    Click a row to open the token's trail.</p>
+    Pools flagged ⚠ Suspicious reserve (reserve far above trading activity, likely inflated) stay
+    listed but are excluded from every total. Click a row to open the token's trail.</p>
     <div class="table-wrap market-wrap"><table class="board market-table">
       <thead><tr><th class="rank-cell">#</th><th class="token-cell">Token</th><th>MCAP</th><th>Price</th>
       <th>Age</th><th>TXNS 24H</th><th>Volume 24H</th><th>Traders</th><th>Reserve</th>
@@ -393,7 +404,7 @@ function insightsSections() {
   const fragRows = ins.fragmentation.tokens.map((t, i) => `
     <tr class="market-row" data-trail-token="${esc(t.tokenAddress)}" tabindex="0" title="Open token trail">
       <td class="rank-cell">#${i + 1}</td>
-      <td class="token-cell">${dexBadge(t.topPoolDex)}${pairCell({ symbol: t.tokenSymbol, quote: quoteOf(t), address: t.tokenAddress, sub: `${t.poolCount} pools · ${t.dexCount} DEXes` })}</td>
+      <td class="token-cell">${dexBadge(t.topPoolDex)}${pairCell({ symbol: t.tokenSymbol, quote: quoteOf(t), address: t.tokenAddress, sub: `${t.poolCount} pools · ${t.dexCount} DEXes` })}${t.suspiciousPools ? suspicionBadge({ reason: `${t.suspiciousPools} suspicious-reserve pool(s) excluded from this token's total.` }) : ""}</td>
       <td>${mcapCell(t.marketCapUsd, t.fdvUsd)}</td>
       <td>${priceCell(t.priceUsd)}</td>
       <td>${usdCell(t.totalReserveUsd)}</td>
@@ -407,7 +418,7 @@ function insightsSections() {
   const watchRows = ins.graduationWatch.pools.map((p, i) => `
     <tr class="market-row" data-trail-token="${esc(p.tokenAddress)}" tabindex="0" title="Open token trail">
       <td class="rank-cell">#${i + 1}</td>
-      <td class="token-cell">${dexBadge(p.dex)}${pairCell({ symbol: p.tokenSymbol, quote: quoteOf(p), address: p.tokenAddress })}</td>
+      <td class="token-cell">${dexBadge(p.dex)}${pairCell({ symbol: p.tokenSymbol, quote: quoteOf(p), address: p.tokenAddress })}${suspicionBadge(p.suspicion)}</td>
       <td>${mcapCell(p.marketCapUsd, p.fdvUsd)}</td>
       <td>${priceCell(p.priceUsd)}</td>
       <td class="age-cell">${ageLabel(p.ageHours)}</td>
@@ -641,6 +652,7 @@ const KIND_LABELS = {
 // Labels anchor to opposite ends of the track (see dumbbellLayout) so
 // they can never overlap, however close the two figures are.
 function dumbbell(ev) {
+  if (ev.suspicion) return ""; // claimed reserve must not draw a before/after total
   if (typeof ev.reserveUsd !== "number" || typeof ev.shareOfPriorTokenReserve !== "number" || ev.shareOfPriorTokenReserve <= 0) return "";
   const before = ev.reserveUsd / ev.shareOfPriorTokenReserve;
   const after = before + ev.reserveUsd;
@@ -674,7 +686,7 @@ function eventCard(ev, index) {
         <span class="event-when">${esc(formatAsOfWat(ev.detectedAt) ?? "")}</span>
       </div>
       <h3 class="event-title">${avatarChip(ev.tokenSymbol ?? token, ev.tokenAddress)}<span>${esc(token)}</span></h3>
-      <p class="event-kind">${esc(KIND_LABELS[ev.kind] ?? "Liquidity migration")}</p>
+      <p class="event-kind">${esc(KIND_LABELS[ev.kind] ?? "Liquidity migration")}${suspicionBadge(ev.suspicion)}</p>
       ${ev.fromDex || ev.toDex || figure ? `<p class="event-route">${ev.fromDex || ev.toDex ? (isSameDexRoute(ev.fromDex, ev.toDex)
         ? `${dexBadge(ev.toDex)} Another pool on ${esc(ev.toDex)}`
         : `${ev.fromDex ? `${dexBadge(ev.fromDex)} ${esc(ev.fromDex)}` : "—"} <span class="route-arrow">→</span> ${ev.toDex ? `${dexBadge(ev.toDex)} ${esc(ev.toDex)}` : "—"}`) : ""}${figure ? `<span class="event-figure">${figure}</span>` : ""}</p>` : ""}
@@ -738,7 +750,7 @@ function dexBody() {
   const rows = board.dexes.map((d, i) => `
     <tr>
       <td class="rank-cell">#${i + 1}</td>
-      <td class="token-cell">${dexBadge(d.dex)}<span class="dex-name">${esc(d.dex)}</span></td>
+      <td class="token-cell">${dexBadge(d.dex)}<span class="dex-name">${esc(d.dex)}</span>${d.suspiciousPools ? suspicionBadge({ reason: `${d.suspiciousPools} suspicious-reserve pool(s) on this DEX excluded from totals (${formatUsd(d.suspiciousReserveUsd) ?? "unknown"} claimed).` }) : ""}</td>
       <td>${pct(d.share)}</td>
       <td>${esc(formatUsd(d.reserveUsd) ?? "unknown")}</td>
       <td>${d.poolCount}</td>
@@ -750,6 +762,7 @@ function dexBody() {
     across ${board.knownReservePools} pools with known reserve in the
     ${esc(board.cohort ?? "tracked")} cohort, as of ${esc(formatAsOfWat(board.asOf))}.
     ${board.unknownReservePools ? `${board.unknownReservePools} pool(s) had an unknown reserve. They are left out of the shares, not counted as $0.` : ""}
+    ${board.suspiciousPools ? `<span class="suspicion-note">⚠ ${suspiciousNote(board.suspiciousPools, board.suspiciousReserveUsd)}</span>` : ""}
     <br>${windowNote("24h", board.windows.h24)}. ${windowNote("7d", board.windows.d7)}.
     Wins and losses count the detected events in each window.</p>
     <div class="stat-boxes">
@@ -785,7 +798,7 @@ function zombieBody() {
   const rows = z.byDex.map((d, i) => `
     <tr>
       <td class="rank-cell">#${i + 1}</td>
-      <td class="token-cell">${dexBadge(d.dex)}<span class="dex-name">${esc(d.dex)}</span></td>
+      <td class="token-cell">${dexBadge(d.dex)}<span class="dex-name">${esc(d.dex)}</span>${d.suspiciousPools ? suspicionBadge({ reason: `${d.suspiciousPools} suspicious-reserve pool(s) on this DEX excluded from classified reserve (${formatUsd(d.suspiciousReserveUsd) ?? "unknown"} claimed).` }) : ""}</td>
       <td>${pct(d.zombieShare)}</td>
       <td>${esc(formatUsd(d.zombieReserveUsd) ?? "—")}</td>
       <td>${d.zombiePools} zombie · ${d.activePools} active</td>
@@ -800,7 +813,8 @@ function zombieBody() {
       as of ${esc(formatAsOfWat(z.asOf))}.</p>
       <p class="muted">${z.unclassifiedPools} pool(s) unclassified
       ${z.unclassifiedReserveUsd != null ? `(${esc(formatUsd(z.unclassifiedReserveUsd))} reserve)` : "(reserve unknown)"};
-      ${z.tooYoungPools} too young to classify. ${method}</p>
+      ${z.tooYoungPools} too young to classify.
+      ${z.suspiciousPools ? `<span class="suspicion-note">⚠ ${suspiciousNote(z.suspiciousPools, z.suspiciousReserveUsd)}</span>` : ""} ${method}</p>
     </section>
     <div class="stat-boxes">
       <div class="stat-box"><span class="stat-box-label">ZOMBIE RESERVE</span><span class="stat-box-value">${esc(formatUsd(z.zombieReserveUsd) ?? "—")}</span></div>
@@ -848,8 +862,9 @@ let ohlcvState = { timeframe: "hour", candles: [], pool: null };
 const TF_LABELS = { minute: "1m", hour: "1H", day: "1D" };
 
 function topPoolOf(t) {
-  return [...(t.pools ?? [])]
-    .filter((p) => p.address)
+  const pools = [...(t.pools ?? [])].filter((p) => p.address);
+  const countable = pools.filter((p) => !p.suspicion);
+  return (countable.length ? countable : pools)
     .sort((a, b) => (b.reserveUsd ?? -1) - (a.reserveUsd ?? -1))[0] ?? null;
 }
 
@@ -863,7 +878,7 @@ function chartPanelHtml(t) {
   <section class="insight-block chart-block">
     <h2>Top pool price · ${esc(top.dex)}</h2>
     <p class="board-note">Candles from the pool with the most tracked reserve
-    (${esc(formatUsd(top.reserveUsd) ?? "reserve unknown")}). Hover or tap a candle
+    (${esc(formatUsd(top.reserveUsd) ?? "reserve unknown")})${suspicionBadge(top.suspicion)}. Hover or tap a candle
     to read its open, high, low, close and volume. This is price context for
     the liquidity story, not a trading signal.</p>
     <div class="chart-toolbar">
@@ -1015,7 +1030,7 @@ function trailHtml(t) {
   const poolRows = [...t.pools].reverse().map((p, i) => `
     <tr>
       <td class="rank-cell">#${i + 1}</td>
-      <td class="token-cell">${dexBadge(p.dex)}${pairCell({ symbol: p.tokenSymbol ?? tok.symbol, quote: quoteOf(p), address: tok.address })}</td>
+      <td class="token-cell">${dexBadge(p.dex)}${pairCell({ symbol: p.tokenSymbol ?? tok.symbol, quote: quoteOf(p), address: tok.address })}${suspicionBadge(p.suspicion)}</td>
       <td>${mcapCell(p.marketCapUsd, p.fdvUsd)}</td>
       <td>${priceCell(p.priceUsd)}</td>
       <td class="age-cell">${ageFromIso(p.createdAt, t.asOf)}</td>
@@ -1042,6 +1057,7 @@ function trailHtml(t) {
     <p class="eyebrow">${esc(tok.symbol ?? "Token")}${tok.name && tok.name !== tok.symbol ? ` · ${esc(tok.name)}` : ""}</p>
     <p class="headline-number">${t.health.score != null ? t.health.score.toFixed(1) : "—"}<span class="headline-unit"> / 100</span></p>
     <p>Liquidity Health Score: ${esc(t.health.label)}. ${t.verdict ? esc(t.verdict) : ""}</p>
+    ${tok.suspiciousPools ? `<p class="suspicion-note">⚠ ${suspiciousNote(tok.suspiciousPools, tok.suspiciousReserveUsd)}</p>` : ""}
     <p class="muted">${flags}</p>
     <div class="stat-boxes trail-stats">
       <div class="stat-box"><span class="stat-box-label">PRICE</span><span class="stat-box-value">${priceCell(tok.priceUsd)}</span></div>
@@ -1267,6 +1283,23 @@ const views = {
       If the snapshots do not go back a full window yet, the board says so and
       gives the date of the snapshot it actually used. Wins and losses count
       detected events in the window.</p>
+
+      <h2>Suspicious reserve</h2>
+      <p>Some pools claim a huge reserve that nobody trades against — for
+      example a new pool stating hundreds of millions of dollars of reserve
+      with a few hundred dollars of daily volume. That reserve is almost
+      certainly inflated, and counting it would poison every total on this
+      site. So a pool is flagged <strong>⚠ Suspicious reserve</strong> when
+      its reserve is at least $1,000,000 <em>and</em> its 24-hour volume is
+      under 0.1% of that reserve. For scale, the quietest legitimate
+      million-dollar pool in our captures still traded about 0.5% of its
+      reserve in a day. Flagged pools stay listed and labelled everywhere
+      they appear — tables, feed, token trail, cards, CSV — but their
+      reserve is excluded from tracked reserve, DEX shares, zombie share,
+      flow amounts and health-score inputs, and the excluded count and
+      claimed amount are shown next to the totals. It is a sanity check,
+      not proof of a scam, and a pool with unknown volume is never flagged
+      on missing data.</p>
 
       <h2>Zombie Liquidity</h2>
       <p>A pool is <strong>zombie</strong> if its 24-hour volume is $100 or less
@@ -1601,7 +1634,7 @@ function updateTicker() {
     const changeHtml = typeof change === "number"
       ? ` <i class="${cls}">${change > 0 ? "+" : ""}${Math.abs(change) >= 1000 ? change.toLocaleString("en-US", { maximumFractionDigits: 0 }) : change.toFixed(2)}%</i>`
       : "";
-    return `<span><b>${esc(pool.tokenSymbol)}</b> ${priceCell(pool.priceUsd)}${changeHtml}</span>`;
+    return `<span><b>${esc(pool.tokenSymbol)}</b>${pool.suspicion ? " ⚠ suspicious reserve" : ""} ${priceCell(pool.priceUsd)}${changeHtml}</span>`;
   });
   const signature = items.join("");
   if (signature === tickerSignature && !tape.hidden) return;
@@ -1711,6 +1744,9 @@ function render({ preserveScroll = false } = {}) {
         ["biggest_hop_today_usd", hop?.amountUsd ?? "", d.asOf, "CoinGecko API"],
         ["zombie_share_of_classified", d.zombieShare ?? "", d.asOf, "CoinGecko API"],
         ["pools_created_last_24h", d.newPools24h, d.asOf, "CoinGecko API"],
+        ["suspicious_pools_excluded", d.suspiciousPools ?? 0, d.asOf, "CoinGecko API"],
+        ["suspicious_reserve_excluded_usd", d.suspiciousReserveUsd ?? "", d.asOf, "CoinGecko API"],
+        ["biggest_hop_today_suspicious_reserve", hop?.suspicion ? "yes" : "no", d.asOf, "CoinGecko API"],
       ];
       const csv = toCsv(rows);
       triggerDownload(URL.createObjectURL(new Blob([csv], { type: "text/csv" })), "poolhop-daily-recap.csv");
@@ -1720,10 +1756,11 @@ function render({ preserveScroll = false } = {}) {
     const board = boards?.dexShare;
     if (!board) return;
     const rows = [
-      ["dex", "share_pct", "reserve_usd", "pools", "tokens", "share_change_24h_pp", "share_change_7d_pp", "as_of", "source"],
+      ["dex", "share_pct", "reserve_usd", "pools", "tokens", "share_change_24h_pp", "share_change_7d_pp", "suspicious_pools_excluded", "suspicious_reserve_excluded_usd", "as_of", "source"],
       ...board.dexes.map((d) => [
         d.dex, d.share != null ? (d.share * 100).toFixed(2) : "", d.reserveUsd ?? "",
         d.poolCount, d.tokenCount, d.h24.shareChangePp ?? "", d.d7.shareChangePp ?? "",
+        d.suspiciousPools ?? 0, d.suspiciousReserveUsd ?? "",
         board.asOf, "CoinGecko API",
       ]),
     ];

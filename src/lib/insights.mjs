@@ -6,6 +6,7 @@
 
 import { fragmentationOf } from "./transform.mjs";
 import { zombieLiquidity } from "./aggregates.mjs";
+import { suspicionOf, summarizeSuspicious, countablePools } from "./suspicion.mjs";
 
 const isNum = (x) => typeof x === "number" && Number.isFinite(x);
 
@@ -30,13 +31,16 @@ export function liquidityDigest(snapshots, events = []) {
     return { status: "waiting-for-live-data", asOf: null, snapshotCount: 0 };
   }
   const pools = current.pools ?? [];
-  const known = pools.filter((p) => isNum(p.reserveUsd));
+  // Suspicious-reserve pools are excluded from every digest total and
+  // reported separately (count + excluded amount) in the return below.
+  const known = countablePools(pools);
+  const suspicious = summarizeSuspicious(pools);
   const trackedReserveUsd = known.reduce((s, p) => s + p.reserveUsd, 0);
-  const volume24hUsd = pools.some((p) => isNum(p.volume24hUsd))
-    ? pools.reduce((s, p) => s + (p.volume24hUsd ?? 0), 0)
+  const volume24hUsd = known.some((p) => isNum(p.volume24hUsd))
+    ? known.reduce((s, p) => s + (p.volume24hUsd ?? 0), 0)
     : null;
-  const txns24h = pools.some((p) => isNum(p.txns24h))
-    ? pools.reduce((s, p) => s + (p.txns24h ?? 0), 0)
+  const txns24h = known.some((p) => isNum(p.txns24h))
+    ? known.reduce((s, p) => s + (p.txns24h ?? 0), 0)
     : null;
   const dexes = new Set(pools.map((p) => p.dex));
   const tokens = new Set(pools.map((p) => p.tokenAddress));
@@ -71,6 +75,7 @@ export function liquidityDigest(snapshots, events = []) {
     fromDex: move.fromDex ?? null,
     toDex: move.toDex ?? null,
     amountUsd: move.amountUsd ?? move.reserveUsd ?? null,
+    suspicion: move.suspicion ?? null,
     detectedAt: move.detectedAt,
   } : null;
 
@@ -85,6 +90,8 @@ export function liquidityDigest(snapshots, events = []) {
     dexCount: dexes.size,
     trackedReserveUsd: known.length ? trackedReserveUsd : null,
     knownReservePools: known.length,
+    suspiciousPools: suspicious.suspiciousPools,
+    suspiciousReserveUsd: suspicious.suspiciousReserveUsd,
     volume24hUsd,
     txns24h,
     newPools24h,
@@ -106,6 +113,7 @@ export function dexFlow(events = []) {
   let routed = 0;
   let singleSided = 0;
   let sameDex = 0;
+  let suspiciousEvents = 0;
   for (const ev of events ?? []) {
     const froms = String(ev.fromDex ?? "").split(",").map((d) => d.trim()).filter(Boolean);
     const to = ev.toDex ?? null;
@@ -118,13 +126,16 @@ export function dexFlow(events = []) {
       continue;
     }
     routed += 1;
+    if (ev.suspicion) suspiciousEvents += 1;
     for (const from of froms) {
       if (from === to) continue;
       const key = `${from}→${to}`;
-      const row = edges.get(key) ?? { from, to, events: 0, reserveUsd: 0, knownReserveEvents: 0 };
+      const row = edges.get(key) ?? { from, to, events: 0, reserveUsd: 0, knownReserveEvents: 0, suspiciousEvents: 0 };
       row.events += 1;
+      if (ev.suspicion) row.suspiciousEvents += 1;
       const amount = ev.amountUsd ?? ev.reserveUsd;
-      if (isNum(amount)) {
+      // Flagged amounts never size a ribbon; the event still counts.
+      if (isNum(amount) && !ev.suspicion) {
         row.reserveUsd += amount;
         row.knownReserveEvents += 1;
       }
@@ -136,6 +147,7 @@ export function dexFlow(events = []) {
     routedEvents: routed,
     singleSidedEvents: singleSided,
     sameDexEvents: sameDex,
+    suspiciousEvents,
     edges: [...edges.values()]
       .map((e) => ({ ...e, reserveUsd: e.knownReserveEvents ? e.reserveUsd : null }))
       .sort((a, b) => b.events - a.events || (b.reserveUsd ?? 0) - (a.reserveUsd ?? 0)),
@@ -159,9 +171,10 @@ export function fragmentationBoard(snapshots, limit = 12) {
   const tokens = [];
   for (const [tokenAddress, pools] of byToken) {
     if (pools.length < 2) continue;
-    const total = pools.reduce((s, p) => s + (p.reserveUsd ?? 0), 0);
+    const countable = countablePools(pools);
+    const total = countable.reduce((s, p) => s + p.reserveUsd, 0);
     if (total < FRAGMENTATION_MIN_RESERVE_USD) continue;
-    const frag = fragmentationOf(pools, total);
+    const frag = fragmentationOf(countable, total);
     if (frag.effectivePools == null) continue;
     const top = [...pools].sort((a, b) => (b.reserveUsd ?? -1) - (a.reserveUsd ?? -1))[0];
     const sum = (key) => pools.some((p) => isNum(p[key]))
@@ -181,6 +194,7 @@ export function fragmentationBoard(snapshots, limit = 12) {
       topPoolDex: top.dex,
       topPoolAddress: top.address,
       topPoolCreatedAt: top.createdAt ?? null,
+      suspiciousPools: summarizeSuspicious(pools).suspiciousPools,
       ...frag,
       dexes: [...new Set(pools.map((p) => p.dex))],
     });
@@ -220,6 +234,7 @@ export function graduationWatch(snapshots, limit = 12) {
       fdvUsd: p.fdvUsd ?? null,
       marketCapUsd: p.marketCapUsd ?? null,
       createdAt: p.createdAt ?? null,
+      suspicion: suspicionOf(p),
       ageHours: p.createdAt ? Math.max(0, (capturedMs - Date.parse(p.createdAt)) / 3600e3) : null,
       explorerUrl: `https://solscan.io/account/${p.address}`,
     }))
@@ -242,7 +257,7 @@ export function snapshotSeries(snapshots) {
   const dexShare = {};
   for (const s of sorted) {
     const pools = s.pools ?? [];
-    const known = pools.filter((p) => isNum(p.reserveUsd));
+    const known = countablePools(pools);
     const total = known.reduce((sum, p) => sum + p.reserveUsd, 0);
     if (known.length) reserve.push({ at: s.capturedAt, value: total });
     const z = zombieLiquidity([s]);
@@ -292,11 +307,13 @@ export function marketBoard(snapshots) {
     fdvUsd: p.fdvUsd ?? null,
     marketCapUsd: p.marketCapUsd ?? null,
     createdAt: p.createdAt ?? null,
+    suspicion: suspicionOf(p),
     ageHours: p.createdAt ? Math.max(0, (capturedMs - Date.parse(p.createdAt)) / 3600e3) : null,
     explorerUrl: `https://solscan.io/account/${p.address}`,
   }));
-  const sum = (key) => pools.some((p) => isNum(p[key]))
-    ? pools.reduce((s, p) => s + (p[key] ?? 0), 0) : null;
+  const countable = pools.filter((p) => !p.suspicion);
+  const sum = (key) => countable.some((p) => isNum(p[key]))
+    ? countable.reduce((s, p) => s + (p[key] ?? 0), 0) : null;
   return {
     status: pools.length ? "live" : "insufficient-data",
     asOf: current.capturedAt,

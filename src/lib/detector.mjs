@@ -5,6 +5,8 @@
 // Methodology page), every event is labelled "detected", and each carries the
 // pool addresses it was derived from so a reader can verify on an explorer.
 
+import { suspicionOf } from "./suspicion.mjs";
+
 export const DETECTOR_THRESHOLDS = Object.freeze({
   // A brand-new pool for an already-known token counts as a migration only
   // when it opens with real money in it.
@@ -22,6 +24,8 @@ function eventBase(kind, pool, detectedAt) {
   return {
     kind,
     label: "detected",
+    // Events touching a suspicious-reserve pool still show, labelled.
+    suspicion: suspicionOf(pool),
     tokenAddress: pool.tokenAddress,
     tokenSymbol: pool.tokenSymbol ?? null,
     detectedAt,
@@ -43,9 +47,11 @@ export function detectMigrations(prev, curr, thresholds = DETECTOR_THRESHOLDS) {
   const prevTokens = new Map();
   for (const p of prev?.pools ?? []) {
     const t = prevTokens.get(p.tokenAddress) ?? { reserveUsd: 0, dexes: new Set(), reserveByDex: new Map() };
-    t.reserveUsd += p.reserveUsd ?? 0;
+    // Suspicious reserve never inflates the prior-reserve denominator.
+    const countable = suspicionOf(p) ? 0 : (p.reserveUsd ?? 0);
+    t.reserveUsd += countable;
     t.dexes.add(p.dex);
-    t.reserveByDex.set(p.dex, (t.reserveByDex.get(p.dex) ?? 0) + (p.reserveUsd ?? 0));
+    t.reserveByDex.set(p.dex, (t.reserveByDex.get(p.dex) ?? 0) + countable);
     prevTokens.set(p.tokenAddress, t);
   }
 
@@ -72,6 +78,7 @@ export function detectMigrations(prev, curr, thresholds = DETECTOR_THRESHOLDS) {
       if (migratedTo) {
         const dest = curr.pools.find((p) => p.address === migratedTo);
         ev.toDex = dest?.dex ?? null;
+        ev.suspicion = ev.suspicion ?? suspicionOf(dest);
         ev.evidence.push({
           poolAddress: migratedTo,
           dex: dest?.dex ?? "unknown",

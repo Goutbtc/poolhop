@@ -1074,3 +1074,12 @@ body.card-modal-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .card-modal-backdrop, .card-modal { animation: none; }
 }
+
+/* Suspicious-reserve flag: amber, visible wherever a flagged pool appears */
+.suspicion-badge {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, .55); background: rgba(251, 191, 36, .13);
+  color: #fbbf24; font-size: 10.5px; font-weight: 600; letter-spacing: .02em;
+  white-space: nowrap; vertical-align: middle;
+}
+.suspicion-note { color: #fbbf24; }

@@ -8,6 +8,10 @@
 //   reserve is reported separately instead of being silently included.
 // - No snapshots / no classified reserve => null shares and a waiting /
 //   insufficient-data status, never an invented 0%.
+// - Suspicious-reserve pools (see suspicion.mjs) are excluded from every
+//   reserve total/share and reported separately with their count and
+//   excluded amount, never silently folded in.
+import { suspicionOf } from "./suspicion.mjs";
 
 export const ZOMBIE_THRESHOLDS = Object.freeze({
   // Near-zero activity over 24h, both conditions required.
@@ -34,6 +38,8 @@ function dexTotals(pools) {
   let totalReserveUsd = 0;
   let knownReservePools = 0;
   let unknownReservePools = 0;
+  let suspiciousPools = 0;
+  let suspiciousReserveUsd = 0;
   for (const pool of pools) {
     const dex = pool.dex || "unknown";
     const row = byDex.get(dex) ?? {
@@ -42,11 +48,19 @@ function dexTotals(pools) {
       poolCount: 0,
       knownReservePools: 0,
       unknownReservePools: 0,
+      suspiciousPools: 0,
+      suspiciousReserveUsd: 0,
       tokens: new Set(),
     };
     row.poolCount += 1;
     if (pool.tokenAddress) row.tokens.add(pool.tokenAddress);
-    if (isNum(pool.reserveUsd)) {
+    if (suspicionOf(pool)) {
+      // Shown and counted, but its reserve enters no total or share.
+      row.suspiciousPools += 1;
+      row.suspiciousReserveUsd += pool.reserveUsd;
+      suspiciousPools += 1;
+      suspiciousReserveUsd += pool.reserveUsd;
+    } else if (isNum(pool.reserveUsd)) {
       row.reserveUsd += pool.reserveUsd;
       row.knownReservePools += 1;
       totalReserveUsd += pool.reserveUsd;
@@ -57,7 +71,7 @@ function dexTotals(pools) {
     }
     byDex.set(dex, row);
   }
-  return { byDex, totalReserveUsd, knownReservePools, unknownReservePools };
+  return { byDex, totalReserveUsd, knownReservePools, unknownReservePools, suspiciousPools, suspiciousReserveUsd };
 }
 
 // Snapshot closest to `targetMs` (before the current one). It may sit on
@@ -115,6 +129,8 @@ export function dexShareBoard(snapshots, events = []) {
       totalReserveUsd: null,
       knownReservePools: 0,
       unknownReservePools: 0,
+      suspiciousPools: 0,
+      suspiciousReserveUsd: null,
       dexes: [],
       windows: { h24: { baselineAt: null, complete: false }, d7: { baselineAt: null, complete: false } },
     };
@@ -169,7 +185,8 @@ export function dexShareBoard(snapshots, events = []) {
 
   const dexes = [...dexNames].map((dex) => {
     const row = totals.byDex.get(dex) ?? {
-      dex, reserveUsd: 0, poolCount: 0, knownReservePools: 0, unknownReservePools: 0, tokens: new Set(),
+      dex, reserveUsd: 0, poolCount: 0, knownReservePools: 0, unknownReservePools: 0,
+      suspiciousPools: 0, suspiciousReserveUsd: 0, tokens: new Set(),
     };
     return {
       dex,
@@ -181,6 +198,8 @@ export function dexShareBoard(snapshots, events = []) {
       tokenCount: row.tokens.size,
       knownReservePools: row.knownReservePools,
       unknownReservePools: row.unknownReservePools,
+      suspiciousPools: row.suspiciousPools,
+      suspiciousReserveUsd: row.suspiciousPools ? row.suspiciousReserveUsd : null,
       h24: {
         ...change("h24", dex, row),
         migrationWins: flow24.wins.get(dex) ?? 0,
@@ -201,12 +220,15 @@ export function dexShareBoard(snapshots, events = []) {
     totalReserveUsd: totals.knownReservePools ? totals.totalReserveUsd : null,
     knownReservePools: totals.knownReservePools,
     unknownReservePools: totals.unknownReservePools,
+    suspiciousPools: totals.suspiciousPools,
+    suspiciousReserveUsd: totals.suspiciousPools ? totals.suspiciousReserveUsd : null,
     dexes,
     windows,
   };
 }
 
 export function classifyPool(pool, capturedAt, thresholds = ZOMBIE_THRESHOLDS) {
+  if (suspicionOf(pool)) return "suspicious"; // excluded from classified reserve
   if (!isNum(pool?.reserveUsd)) return "unclassified"; // unknown reserve
   if (!isNum(pool.volume24hUsd) || !isNum(pool.txns24h)) return "unclassified";
   const createdMs = pool.createdAt ? Date.parse(pool.createdAt) : NaN;
@@ -244,6 +266,8 @@ export function zombieLiquidity(snapshots, thresholds = ZOMBIE_THRESHOLDS) {
       unclassifiedPools: 0,
       unclassifiedReserveUsd: null,
       tooYoungPools: 0,
+      suspiciousPools: 0,
+      suspiciousReserveUsd: null,
       byDex: [],
     };
   }
@@ -254,6 +278,7 @@ export function zombieLiquidity(snapshots, thresholds = ZOMBIE_THRESHOLDS) {
   const totals = {
     zombieReserveUsd: 0, activeReserveUsd: 0, unclassifiedReserveUsd: 0,
     zombiePools: 0, activePools: 0, unclassifiedPools: 0, tooYoungPools: 0,
+    suspiciousPools: 0, suspiciousReserveUsd: 0,
     knownUnclassifiedReserve: false,
   };
 
@@ -262,10 +287,16 @@ export function zombieLiquidity(snapshots, thresholds = ZOMBIE_THRESHOLDS) {
     const row = byDex.get(dex) ?? {
       dex, zombieReserveUsd: 0, activeReserveUsd: 0, unclassifiedReserveUsd: 0,
       zombiePools: 0, activePools: 0, unclassifiedPools: 0, tooYoungPools: 0,
+      suspiciousPools: 0, suspiciousReserveUsd: 0,
       knownUnclassifiedReserve: false,
     };
     const cls = classifyPool(pool, current.capturedAt, thresholds);
-    if (cls === "zombie" || cls === "active") {
+    if (cls === "suspicious") {
+      row.suspiciousPools += 1;
+      row.suspiciousReserveUsd += pool.reserveUsd;
+      totals.suspiciousPools += 1;
+      totals.suspiciousReserveUsd += pool.reserveUsd;
+    } else if (cls === "zombie" || cls === "active") {
       row[`${cls}ReserveUsd`] += pool.reserveUsd;
       row[`${cls}Pools`] += 1;
       totals[`${cls}ReserveUsd`] += pool.reserveUsd;
@@ -299,6 +330,8 @@ export function zombieLiquidity(snapshots, thresholds = ZOMBIE_THRESHOLDS) {
       unclassifiedPools: r.unclassifiedPools,
       unclassifiedReserveUsd: r.knownUnclassifiedReserve ? r.unclassifiedReserveUsd : null,
       tooYoungPools: r.tooYoungPools,
+      suspiciousPools: r.suspiciousPools,
+      suspiciousReserveUsd: r.suspiciousPools ? r.suspiciousReserveUsd : null,
     };
   };
 
@@ -315,6 +348,8 @@ export function zombieLiquidity(snapshots, thresholds = ZOMBIE_THRESHOLDS) {
     unclassifiedPools: totals.unclassifiedPools,
     unclassifiedReserveUsd: totals.knownUnclassifiedReserve ? totals.unclassifiedReserveUsd : null,
     tooYoungPools: totals.tooYoungPools,
+    suspiciousPools: totals.suspiciousPools,
+    suspiciousReserveUsd: totals.suspiciousPools ? totals.suspiciousReserveUsd : null,
     byDex: [...byDex.values()].map(finish)
       .sort((a, b) => (b.classifiedReserveUsd ?? -1) - (a.classifiedReserveUsd ?? -1)),
   };

@@ -16,3 +16,6 @@ tmp/
 *.tmp
 *.log
 .DS_Store
+
+# Quick-scan runtime state
+data/fastscan/

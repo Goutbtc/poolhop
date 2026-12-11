@@ -252,5 +252,17 @@ different question.
   the Methodology view, and every event links to its evidence.
 - Partial health scores are labelled partial, and the missing parts are
   named.
+- Suspicious reserve: a pool claiming at least $1,000,000 of reserve with
+  24h volume under 0.1% of that reserve is flagged "⚠ Suspicious reserve"
+  everywhere it appears (tables, feed, token trail, share cards, CSV) and
+  excluded from tracked reserve, DEX shares, zombie share, flow amounts
+  and health-score inputs. The excluded count and claimed amount are shown
+  next to the totals. This came from a real pool on 11 Dec 2026 claiming
+  $903.8M of reserve against $299 of daily volume; counting it would have
+  taken the tracked total from ~$140M to $1.04B. The quietest legitimate
+  million-dollar pool in the captures still traded ~0.5% of its reserve in
+  a day, so the 0.1% line sits well clear of real quiet pools. It is a
+  sanity check ("likely inflated"), not proof of a scam, and unknown
+  volume never flags a pool.
 
 *Analytics only. Not financial advice.*
