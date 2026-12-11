@@ -170,7 +170,7 @@ export function trailFromApi(address, { poolsBody = null, infoBody = null, dataB
 
   const baseVerdict = verdictLine(countable, totalReserveUsd, launchpad, holdersTrend);
   const verdict = suspicious.suspiciousPools
-    ? `${baseVerdict ? `${baseVerdict} ` : ""}${suspicious.suspiciousPools} pool(s) flagged suspicious reserve (reserve far above trading activity, likely inflated) and excluded from these totals.`
+    ? `${baseVerdict ? `${baseVerdict} ` : ""}${suspicious.suspiciousPools} pool(s) flagged suspicious reserve, excluded.`
     : baseVerdict;
   return {
     ok: pools.length > 0 || Boolean(info.symbol || data.symbol),
@@ -263,21 +263,21 @@ export function verdictLine(pools, totalReserveUsd, launchpad, holdersTrend = nu
     .sort((a, b) => b.reserveUsd - a.reserveUsd)[0];
   if (top && frag.topPoolShare != null) {
     parts.push(
-      `Liquidity is ${frag.label}: ${(frag.topPoolShare * 100).toFixed(0)}% of tracked reserve sits in the top pool on ${top.dex}, across ${frag.poolCount} pool(s) on ${frag.dexCount} DEX(es).`
+      `${frag.label}: ${(frag.topPoolShare * 100).toFixed(0)}% in top pool (${top.dex}) · ${frag.poolCount} pools / ${frag.dexCount} DEXes.`
     );
   }
   if (launchpad?.completed) {
     parts.push(
-      `Launchpad graduation completed${launchpad.completed_at ? ` on ${launchpad.completed_at.slice(0, 10)}` : ""}` +
-      (launchpad.migrated_destination_pool_address ? ", with a migrated destination pool recorded." : ".")
+      `Graduation completed${launchpad.completed_at ? ` ${launchpad.completed_at.slice(0, 10)}` : ""}` +
+      (launchpad.migrated_destination_pool_address ? " · destination pool recorded." : ".")
     );
   } else if (launchpad && num(launchpad.graduation_percentage) != null) {
-    parts.push(`Launchpad graduation is ${num(launchpad.graduation_percentage).toFixed(0)}% complete.`);
+    parts.push(`Graduation ${num(launchpad.graduation_percentage).toFixed(0)}% complete.`);
   }
   if (holdersTrend) {
     const pct = holdersTrend.changePct;
     parts.push(
-      `Holders ${pct >= 0 ? "grew" : "shrank"} ${Math.abs(pct).toFixed(2)}% over the last 7 days (${holdersTrend.fromCount.toLocaleString("en-US")} to ${holdersTrend.toCount.toLocaleString("en-US")}).`
+      `Holders ${pct >= 0 ? "+" : "−"}${Math.abs(pct).toFixed(2)}% / 7d (${holdersTrend.fromCount.toLocaleString("en-US")} → ${holdersTrend.toCount.toLocaleString("en-US")}).`
     );
   }
   return parts.length ? parts.join(" ") : null;

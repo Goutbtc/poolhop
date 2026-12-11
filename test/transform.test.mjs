@@ -88,7 +88,7 @@ test("trailFromApi scores health with partial labelling when inputs missing", ()
   assert.equal(typeof trail.health.score, "number");
   assert.equal(trail.health.partial, true); // holder trend missing
   assert.match(trail.verdict, /consolidated/);
-  assert.match(trail.verdict, /graduation completed/);
+  assert.match(trail.verdict, /graduation completed/i);
   assert.equal(trail.token.launchpad.migratedPoolAddress, "Pool1");
 });
 

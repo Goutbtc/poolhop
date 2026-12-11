@@ -507,6 +507,8 @@ table.board .muted { font-family: var(--sans); }
   .statusbar-inner { padding: 6px 14px; gap: 3px 16px; font-size: 10.5px; }
   .app { padding: 16px 12px 44px; }
   .hero { padding: 16px; }
+  /* Mobile: headline + data, no intro line — heading says it. */
+  .hero .lede { display: none; }
   .digest-grid { grid-template-columns: 1fr 1fr; }
   .digest-stat { border-bottom: 1px solid var(--line); padding: 13px 14px 11px; }
   .digest-stat:nth-child(2n) { border-right: 0; }
@@ -1083,3 +1085,100 @@ body.card-modal-open { overflow: hidden; }
   white-space: nowrap; vertical-align: middle;
 }
 .suspicion-note { color: #fbbf24; }
+
+/* ---------- UI polish pass (audit fixes, presentation only) ----------
+   Compact hero, calmer mobile chrome, distributed table columns,
+   even panels, aligned pills, edge fades, sticky footer. No data or
+   feature behaviour changes; 6-card feed and small modal preserved. */
+
+/* Footer sticks to viewport bottom on short views */
+body { display: flex; flex-direction: column; min-height: 100dvh; }
+.app { flex: 1 0 auto; width: 100%; padding-top: 18px; }
+.site-footer { margin-top: auto; }
+
+/* 1. Hero: data up, watermark contained, gone on small screens */
+.hero { padding: 18px 20px 16px; }
+.hero .eyebrow { margin-bottom: 6px; }
+.hero h1 { font-size: clamp(24px, 2.8vw, 30px); margin-bottom: 6px; max-width: 52ch; }
+.hero .lede { max-width: 92ch; }
+.hero .attribution-line { margin-top: 10px; }
+.hero::after { right: 14px; bottom: 6px; font-size: 54px; }
+@media (max-width: 767px) {
+  .hero { padding: 15px 16px 14px; }
+  .hero::after { display: none; }
+}
+
+/* 2. Mobile header: two-row status, nav fade-edge scroll affordance */
+@media (max-width: 760px) {
+  .header-main { padding: 8px 14px 6px; gap: 4px 14px; }
+  .status-optional { display: none; }
+  .statusbar-inner { gap: 2px 14px; padding: 5px 14px; }
+  .site-nav {
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent);
+            mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent);
+  }
+  .site-nav::-webkit-scrollbar { display: none; }
+  .site-nav a { padding: 7px 10px; }
+}
+
+/* 3. Paired panels: flow diagram shortened in app.js; recap keeps its
+      natural height (stretching just moves dead space inside the card) */
+.feed-highlights { align-items: start; }
+
+/* 4. Tables: token column capped, numeric columns share the rest,
+      tighter rows (DexScreener density) */
+table.board th, table.board td { padding: 8px 10px; }
+table.market-table { min-width: 900px; }
+table.market-table thead th { padding: 9px 10px; }
+table.market-table td { padding: 7px 10px; }
+table.market-table .token-cell { width: 238px; min-width: 200px; max-width: 238px; }
+.pair-text { max-width: 158px; }
+.pair-main, .pair-sub { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 760px) {
+  table.market-table { min-width: 860px; }
+  table.market-table .token-cell { min-width: 184px; width: 204px; max-width: 204px; }
+  /* scroll hint: right-edge fade + visible thin scrollbar */
+  .table-wrap {
+    scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 26px), transparent);
+            mask-image: linear-gradient(90deg, #000 calc(100% - 26px), transparent);
+  }
+  .table-wrap::-webkit-scrollbar { height: 6px; }
+  .table-wrap::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 3px; }
+}
+
+/* 5. Zombie headline: smaller stat, tighter panel */
+.headline-stat { padding: 15px 18px 13px; }
+.headline-stat .headline-number { font-size: clamp(32px, 4vw, 42px); margin: 2px 0 7px; }
+
+/* 6. Methodology: centred column, rounded tables like everywhere else */
+.prose { margin: 22px auto 0; }
+.prose table {
+  border-collapse: separate; border-spacing: 0;
+  border-radius: var(--radius); overflow: hidden;
+}
+.prose tr:last-child td { border-bottom: 0; }
+
+/* 7. Small tells */
+.stat-box-label, .digest-label { text-wrap: balance; }
+.digest-label { min-height: 26px; }
+table.board td .pos, table.board td .neg {
+  min-width: 74px; text-align: right; box-sizing: border-box;
+}
+.ticker {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent);
+          mask-image: linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent);
+}
+.board-note { max-width: 124ch; }
+.event-head-end { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.event-card .share-btn-icon { width: 30px; height: 30px; min-height: 30px; }
+@media (max-width: 760px) {
+  .event-card .share-btn-icon { width: 36px; height: 36px; min-height: 36px; }
+  /* flow labels stay legible: diagram scrolls sideways at readable size */
+  .flow-panel .flow-figure { overflow-x: auto; scrollbar-width: thin; }
+  .flow-panel .flow-svg { min-width: 520px; }
+}
+/* Card head now carries the download icon: keep 2 full rows visible */
+.feed-scroll { max-height: 488px; }
+@media (max-width: 760px) { .feed-scroll { max-height: 572px; } }

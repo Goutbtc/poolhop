@@ -42,14 +42,14 @@
   <div class="statusbar" aria-label="Data status">
     <div class="statusbar-inner">
       <span><span class="status-dot" data-status-dot aria-hidden="true"></span><span class="v" data-status-state>CONNECTING</span></span>
-      <span><span class="k">Network</span><span class="v">SOLANA</span></span>
-      <span><span class="k">Source</span><span class="v">COINGECKO API</span></span>
+      <span class="status-optional"><span class="k">Network</span><span class="v">SOLANA</span></span>
+      <span class="status-optional"><span class="k">Source</span><span class="v">COINGECKO API</span></span>
       <span><span class="k">As of</span><span class="v" data-status-asof>—</span></span>
       <span><span class="k">Snapshots</span><span class="v" data-status-snapshots>—</span></span>
-      <span><span class="k">Observed interval</span><span class="v" data-status-cadence>—</span></span>
+      <span class="status-optional"><span class="k">Observed interval</span><span class="v" data-status-cadence>—</span></span>
       <span><span class="k">Updated</span><span class="v" data-status-updated>—</span></span>
       <span><span class="k">Next capture</span><span class="v" data-status-next>—</span></span>
-      <span><span class="k">Quick scan</span><span class="v" data-status-scan>—</span></span>
+      <span class="status-optional"><span class="k">Quick scan</span><span class="v" data-status-scan>—</span></span>
     </div>
   </div>
   <div class="ticker" data-ticker aria-hidden="true" hidden></div>
@@ -58,8 +58,7 @@
 <main id="app" class="app" aria-live="polite"></main>
 
 <footer class="site-footer">
-  <p>PoolHop is a read-only analytics tool. It does not trade, give signals, or make predictions, and nothing here is financial advice.</p>
-  <p class="attribution">Data: CoinGecko API · <span data-asof>as of — waiting for live connection</span></p>
+  <p class="attribution">Read-only analytics — not financial advice · Data: CoinGecko API · <span data-asof>as of — waiting for live connection</span></p>
 </footer>
 
 <div id="card-modal-root"></div>

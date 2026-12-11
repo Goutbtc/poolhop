@@ -84,7 +84,7 @@ const suspicionBadge = (suspicion) => suspicion
   ? ` <span class="suspicion-badge" title="${esc(suspicion.reason ?? "Reserve far above trading activity — likely inflated. Excluded from totals.")}">⚠ Suspicious reserve</span>`
   : "";
 const suspiciousNote = (count, amountUsd) => count
-  ? `${count} suspicious pool${count === 1 ? "" : "s"} excluded from totals (${esc(formatUsd(amountUsd) ?? "reserve unknown")} claimed reserve — far above trading activity, likely inflated).`
+  ? `${count} suspicious pool${count === 1 ? "" : "s"} excluded (${esc(formatUsd(amountUsd) ?? "reserve unknown")} claimed, likely inflated).`
   : "";
 const compactInt = (n) => typeof n === "number"
   ? n.toLocaleString("en-US", { notation: n >= 100000 ? "compact" : "standard", maximumFractionDigits: 1 })
@@ -152,8 +152,8 @@ function alluvialSvg(flow) {
   // the exact figures never depend on judging thickness alone.
   const totalWeight = [...left.values()].reduce((s, v) => s + v, 0) || 1;
   const maxWeight = Math.max(...edges.map(weight), 1);
-  const scale = Math.min(150 / totalWeight, 56 / maxWeight);
-  const edgeH = new Map(edges.map((e) => [e, Math.max(12, weight(e) * scale)]));
+  const scale = Math.min(128 / totalWeight, 48 / maxWeight);
+  const edgeH = new Map(edges.map((e) => [e, Math.max(10, weight(e) * scale)]));
   const layout = (map, key) => {
     const nodes = new Map();
     for (const [name, value] of [...map.entries()].sort((a, b) => b[1] - a[1])) {
@@ -162,9 +162,9 @@ function alluvialSvg(flow) {
       nodes.set(name, { y: 0, h: Math.max(22, h), value, cursor: 0 });
     }
     const totalH = [...nodes.values()].reduce((s, n) => s + n.h, 0)
-      + Math.max(0, nodes.size - 1) * 16;
+      + Math.max(0, nodes.size - 1) * 12;
     let y = 12;
-    for (const n of nodes.values()) { n.y = y; n.cursor = y; y += n.h + 16; }
+    for (const n of nodes.values()) { n.y = y; n.cursor = y; y += n.h + 12; }
     return { nodes, totalH };
   };
   const { nodes: L, totalH: leftH } = layout(left, "from");
@@ -203,7 +203,7 @@ function alluvialSvg(flow) {
   ].filter(Boolean).join(" and ");
   return `<figure class="flow-figure">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="DEX to DEX liquidity flow diagram" class="flow-svg">${ribbons}${labels}</svg>
-    <figcaption>${routes} route${routes === 1 ? "" : "s"} detected · thicker = ${useReserve ? "more reserve moved" : "more events (reserve unknown)"}${notDrawn ? ` · ${notDrawn} not drawn as routes` : ""}</figcaption></figure>`;
+    <figcaption>${routes} route${routes === 1 ? "" : "s"} · thicker = ${useReserve ? "more reserve moved" : "more events"}${notDrawn ? ` · ${notDrawn} not drawn` : ""}</figcaption></figure>`;
 }
 
 // Marimekko strip: segment width = DEX share of tracked reserve; each
@@ -212,28 +212,36 @@ function marimekkoSvg(board, zombie) {
   const dexes = (board?.dexes ?? []).filter((d) => typeof d.share === "number" && d.share > 0);
   if (!dexes.length) return "";
   const zByDex = new Map((zombie?.byDex ?? []).map((d) => [d.dex, d]));
-  const W = 720, H = 112;
+  const W = 720, H = 96;
   let x = 0, segs = "";
-  for (const d of dexes) {
+  const labelRowEnd = [-8, -8]; // two staggered label rows, no collisions
+  dexes.forEach((d, di) => {
     const w = d.share * W;
     const zShare = zByDex.get(d.dex)?.zombieShare;
-    const zombieH = typeof zShare === "number" ? zShare * (H - 34) : 0;
-    segs += `<rect x="${x.toFixed(1)}" y="0" width="${Math.max(1, w - 2).toFixed(1)}" height="${(H - 34 - zombieH).toFixed(1)}" fill="${dexColor(d.dex)}" opacity="0.72">
+    const zombieH = typeof zShare === "number" ? zShare * (H - 44) : 0;
+    segs += `<rect x="${x.toFixed(1)}" y="0" width="${Math.max(1, w - 2).toFixed(1)}" height="${(H - 44 - zombieH).toFixed(1)}" fill="${dexColor(d.dex)}" opacity="0.72">
       <title>${esc(d.dex)}: ${pct(d.share)} of tracked reserve${typeof zShare === "number" ? `, zombie ${pct(zShare)} of classified` : ", zombie unclassified"}</title></rect>`;
     if (zombieH > 0) {
-      segs += `<rect x="${x.toFixed(1)}" y="${(H - 34 - zombieH).toFixed(1)}" width="${Math.max(1, w - 2).toFixed(1)}" height="${zombieH.toFixed(1)}" fill="#f5b544" opacity="0.85"/>`;
+      segs += `<rect x="${x.toFixed(1)}" y="${(H - 44 - zombieH).toFixed(1)}" width="${Math.max(1, w - 2).toFixed(1)}" height="${zombieH.toFixed(1)}" fill="#f5b544" opacity="0.85"/>`;
     }
     // Only label a segment when the whole label fits inside it; a label
     // spilling into the next segment reads as that segment's name.
+    // Label the top five venues (board order is share-descending); a
+    // label that cannot fit its segment is anchored at the segment
+    // start in the label row below, never spilling over the bars.
     const segLabel = `${d.dex} ${pct(d.share, 0)}`;
-    if (w > segLabel.length * 6.4 + 12) {
-      segs += `<text x="${(x + 6).toFixed(1)}" y="${H - 14}" class="svg-label">${esc(segLabel)}</text>`;
+    if (di < 5) {
+      const lw = segLabel.length * 6.4;
+      const lx = Math.max(2, Math.min(x + 6, W - lw - 4));
+      const row = lx >= labelRowEnd[0] + 8 ? 0 : 1;
+      labelRowEnd[row] = lx + lw;
+      segs += `<text x="${lx.toFixed(1)}" y="${row === 0 ? H - 26 : H - 9}" class="svg-label">${esc(segLabel)}</text>`;
     }
     x += w;
-  }
+  });
   return `<figure class="flow-figure">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="DEX share of tracked reserve split by zombie liquidity" class="flow-svg">${segs}</svg>
-    <figcaption>Width is the DEX's share of tracked reserve. The amber part at the bottom is its zombie share of classified reserve. No amber means no pool was classified zombie, or the pools could not be classified. See the table.</figcaption></figure>`;
+    <figcaption>Width = reserve share · amber = zombie share.</figcaption></figure>`;
 }
 
 function digestStrip() {
@@ -246,12 +254,12 @@ function digestStrip() {
     <p class="eyebrow">Today in liquidity · ${esc(formatAsOfWat(d.asOf))}</p>
     <div class="digest-grid">
       ${stat(formatUsd(d.trackedReserveUsd) ?? "—", `tracked reserve · ${d.poolCount} pools · ${d.dexCount} DEXes${d.suspiciousPools ? ` · ${d.suspiciousPools} suspicious excluded` : ""}`, sparkline(series?.reserve, { label: "tracked reserve" }))}
-      ${stat(d.zombieShare != null ? pct(d.zombieShare) : "—", "zombie share of classified reserve", sparkline(series?.zombie, { label: "zombie share" }))}
-      ${stat(String(d.eventsDetected), d.baselineOnly ? "detected moves (first snapshot taken; comparisons start with the next one)" : "detected moves")}
-      ${stat(String(d.newPools24h), "pools in this cohort created in the last 24h")}
+      ${stat(d.zombieShare != null ? pct(d.zombieShare) : "—", "zombie share", sparkline(series?.zombie, { label: "zombie share" }))}
+      ${stat(String(d.eventsDetected), d.baselineOnly ? "detected moves (baseline)" : "detected moves")}
+      ${stat(String(d.newPools24h), "new pools · 24h")}
     </div>
     ${d.suspiciousPools ? `<p class="board-note suspicion-note">⚠ ${suspiciousNote(d.suspiciousPools, d.suspiciousReserveUsd)}</p>` : ""}
-    ${d.biggestMove ? `<p class="board-note">Largest detected move: <strong>${esc(d.biggestMove.tokenSymbol ?? "token")}</strong>
+    ${d.biggestMove ? `<p class="board-note">Largest move: <strong>${esc(d.biggestMove.tokenSymbol ?? "token")}</strong>
       ${esc(KIND_LABELS[d.biggestMove.kind] ?? d.biggestMove.kind)}${d.biggestMove.amountUsd != null ? ` · ${esc(formatUsd(d.biggestMove.amountUsd))}` : ""}${suspicionBadge(d.biggestMove.suspicion)}.</p>` : ""}
   </section>`;
 }
@@ -266,14 +274,14 @@ function flowPanel() {
     return `<section class="highlight-panel flow-panel is-empty" aria-label="Where liquidity moved">
       <div class="highlight-head"><p class="eyebrow">Where liquidity moved</p>
       <span class="highlight-chip">0 routes</span></div>
-      <p class="flow-empty">No DEX-to-DEX move detected yet — ribbons appear here once a graduation or new pool on another DEX is captured. <span>${ins.flow.singleSidedEvents} single-sided event(s)${ins.flow.sameDexEvents ? ` and ${ins.flow.sameDexEvents} extra pool(s) on the same DEX` : ""} not drawn as routes.</span></p>
+      <p class="flow-empty">No DEX-to-DEX move detected yet. <span>${ins.flow.singleSidedEvents} single-sided${ins.flow.sameDexEvents ? ` · ${ins.flow.sameDexEvents} same-DEX` : ""} not drawn.</span></p>
     </section>`;
   }
   return `<section class="highlight-panel flow-panel" aria-label="Where liquidity moved">
     <div class="highlight-head"><p class="eyebrow">Where liquidity moved</p>
     <span class="highlight-chip">${routes} route${routes === 1 ? "" : "s"}</span></div>
     ${alluvialSvg(ins.flow)}
-    ${ins.flow.suspiciousEvents ? `<p class="board-note suspicion-note">⚠ ${ins.flow.suspiciousEvents} route(s) involve a suspicious-reserve pool; their claimed amounts do not size the ribbons.</p>` : ""}
+    ${ins.flow.suspiciousEvents ? `<p class="board-note suspicion-note">⚠ ${ins.flow.suspiciousEvents} route(s) involve a suspicious pool — claimed amounts don't size ribbons.</p>` : ""}
   </section>`;
 }
 
@@ -286,7 +294,7 @@ function recapPanel() {
   const hopLine = hop
     ? `Biggest hop: <strong>${esc(hop.tokenSymbol ?? "token")}</strong>${hop.fromDex && hop.toDex ? ` · ${esc(routeDescription(hop.fromDex, hop.toDex))}` : ""}${hop.amountUsd != null ? ` · ${esc(formatUsd(hop.amountUsd))}` : ""}${suspicionBadge(hop.suspicion)}`
     : d.baselineOnly
-      ? "First snapshot taken — moves show from the next capture."
+      ? "Baseline taken — moves from next capture."
       : "No moves detected yet today.";
   const moves = d.eventsToday ?? d.eventsDetected;
   return `<section class="highlight-panel recap-panel" aria-label="Today in Solana liquidity">
@@ -384,11 +392,7 @@ function marketBoardSection() {
       <span class="pill-sep" aria-hidden="true"></span>
       <span class="pill-group-label">Change</span>${windows}
     </div>
-    <p class="board-note">Top 25 of ${m.poolCount} tracked pools, as of ${esc(formatAsOfWat(m.asOf))}.
-    Trending and New pools are the cohorts CoinGecko surfaced at capture time. MCAP falls back to FDV
-    where market cap is not reported. A dash means CoinGecko did not return that field for the pool.
-    Pools flagged ⚠ Suspicious reserve (reserve far above trading activity, likely inflated) stay
-    listed but are excluded from every total. Click a row to open the token's trail.</p>
+    <p class="board-note">Top 25 of ${m.poolCount} · ${esc(formatAsOfWat(m.asOf))} · — = not reported · ⚠ suspicious, excluded from totals. Tap a row for its trail.</p>
     <div class="table-wrap market-wrap"><table class="board market-table">
       <thead><tr><th class="rank-cell">#</th><th class="token-cell">Token</th><th>MCAP</th><th>Price</th>
       <th>Age</th><th>TXNS 24H</th><th>Volume 24H</th><th>Traders</th><th>Reserve</th>
@@ -431,16 +435,16 @@ function insightsSections() {
     </tr>`).join("");
   return `
   <section class="insight-block"><h2>Most fragmented liquidity</h2>
-    <p class="board-note">Tokens with at least ${esc(formatUsd(ins.fragmentation.minReserveUsd))} in tracked reserve and 2 or more pools, ranked by effective pool count. That is roughly how many pools the reserve acts like it is split across. Price and change are from the token's top pool. Click a row to see its trail.</p>
+    <p class="board-note">≥${esc(formatUsd(ins.fragmentation.minReserveUsd))} reserve · 2+ pools · eff. pools = how split it acts.</p>
     ${fragRows ? `<div class="table-wrap market-wrap"><table class="board market-table">
       <thead><tr><th class="rank-cell">#</th><th class="token-cell">Token</th><th>MCAP</th><th>Price</th><th>Reserve</th><th>Volume 24H</th><th>TXNS 24H</th><th>Eff. pools</th><th>Top pool</th><th>24H %</th><th>Label</th></tr></thead>
-      <tbody>${fragRows}</tbody></table></div>` : `<p class="board-note">No tracked token meets the fragmentation cutoff in the latest snapshot yet.</p>`}
+      <tbody>${fragRows}</tbody></table></div>` : `<p class="board-note">None meet the cutoff yet.</p>`}
   </section>
   <section class="insight-block"><h2>Graduation watch</h2>
-    <p class="board-note">${ins.graduationWatch.totalLaunchpadPools} launchpad pool(s) in the latest snapshot, largest reserve first. This is just a watch list, not a prediction. Reserve, volume and age are shown as captured. Click a row to see its trail.</p>
+    <p class="board-note">${ins.graduationWatch.totalLaunchpadPools} launchpad pools, largest first. Watch list, not a prediction.</p>
     ${watchRows ? `<div class="table-wrap market-wrap"><table class="board market-table">
       <thead><tr><th class="rank-cell">#</th><th class="token-cell">Token</th><th>MCAP</th><th>Price</th><th>Age</th><th>TXNS 24H</th><th>Volume 24H</th><th>Traders</th><th>Reserve</th><th>24H %</th><th>Evidence</th></tr></thead>
-      <tbody>${watchRows}</tbody></table></div>` : `<p class="board-note">No launchpad pools in the latest snapshot cohort.</p>`}
+      <tbody>${watchRows}</tbody></table></div>` : `<p class="board-note">No launchpad pools in cohort.</p>`}
   </section>`;
 }
 
@@ -631,9 +635,7 @@ const attribution = () =>
 const waiting = (what) => `
   <section class="waiting" role="status">
     <h2><span class="pulse" aria-hidden="true"></span>Waiting for live data</h2>
-    <p>${what} needs two things: a CoinGecko API key set on the server, and a
-    first snapshot. Until both are in place, this page stays empty. PoolHop
-    does not fill the gap with sample numbers.</p>
+    <p>${what} needs a server CoinGecko key + first snapshot. No sample numbers.</p>
   </section>`;
 
 // Icon-only download button for cards: keeps cards compact, label lives
@@ -683,7 +685,8 @@ function eventCard(ev, index) {
     <article class="card event-card${isNew ? " is-new" : ""}">
       <div class="event-head">
         <span class="tag">${isNew ? "New · Detected" : "Detected"}${ev.source === "fast-scan" ? " · quick scan" : ""}</span>
-        <span class="event-when">${esc(formatAsOfWat(ev.detectedAt) ?? "")}</span>
+        <span class="event-head-end"><span class="event-when">${esc(formatAsOfWat(ev.detectedAt) ?? "")}</span>
+        <button type="button" class="share-btn share-btn-icon" data-share-event="${index}" aria-label="Preview share card" title="Preview share card">${downloadIcon}</button></span>
       </div>
       <h3 class="event-title">${avatarChip(ev.tokenSymbol ?? token, ev.tokenAddress)}<span>${esc(token)}</span></h3>
       <p class="event-kind">${esc(KIND_LABELS[ev.kind] ?? "Liquidity migration")}${suspicionBadge(ev.suspicion)}</p>
@@ -691,10 +694,7 @@ function eventCard(ev, index) {
         ? `${dexBadge(ev.toDex)} Another pool on ${esc(ev.toDex)}`
         : `${ev.fromDex ? `${dexBadge(ev.fromDex)} ${esc(ev.fromDex)}` : "—"} <span class="route-arrow">→</span> ${ev.toDex ? `${dexBadge(ev.toDex)} ${esc(ev.toDex)}` : "—"}`) : ""}${figure ? `<span class="event-figure">${figure}</span>` : ""}</p>` : ""}
       ${dumbbell(ev)}
-      <div class="event-foot">
-        <p class="event-meta">${evidence ? `Evidence: ${evidence}` : ""}</p>
-        <button type="button" class="share-btn share-btn-icon" data-share-event="${index}" aria-label="Preview share card" title="Preview share card">${downloadIcon}</button>
-      </div>
+      ${evidence ? `<div class="event-foot"><p class="event-meta">Evidence: ${evidence}</p></div>` : ""}
     </article>`;
 }
 
@@ -702,10 +702,8 @@ function staleBanner() {
   if (!feed?.asOf) return "";
   const ageMs = Date.now() - Date.parse(feed.asOf);
   if (!(ageMs > 2 * captureIntervalMinutes * 60_000)) return "";
-  return `<section class="waiting stale-banner" role="status"><h2>Showing the last capture — it is stale</h2>
-    <p>The latest snapshot is from ${esc(formatAsOfWat(feed.asOf))}. Captures normally land every
-    ${captureIntervalMinutes} minutes, so something upstream is delayed. Figures below are real,
-    but they are as of that time, not now.</p></section>`;
+  return `<section class="waiting stale-banner" role="status"><h2>Stale — last capture shown</h2>
+    <p>Latest snapshot ${esc(formatAsOfWat(feed.asOf))} (normally every ${captureIntervalMinutes}m). Real figures, as of then.</p></section>`;
 }
 
 function feedBody() {
@@ -713,10 +711,9 @@ function feedBody() {
   if (!feed.events?.length) {
     return `<section class="waiting" role="status">
       <h2>${feed.baselineOnly ? "First snapshot taken. Now watching for moves." : "No migrations detected yet"}</h2>
-      <p>${feed.snapshotCount} snapshot(s) captured so far. The latest is from
-      ${esc(formatAsOfWat(feed.asOf))}. ${feed.baselineOnly
-        ? "One snapshot on its own cannot show a move. PoolHop compares each new capture with the one before it, and that is how graduations, new pools and large liquidity events get detected."
-        : "When a graduation, a new pool or a large liquidity event is detected, it will show here with a link to the evidence."}</p>
+      <p>${feed.snapshotCount} snapshots · latest ${esc(formatAsOfWat(feed.asOf))}. ${feed.baselineOnly
+        ? "Moves need two captures to compare."
+        : "Detected moves land here with evidence links."}</p>
     </section>`;
   }
   // Bounded scroll window: however many moves get detected, the feed
@@ -740,13 +737,12 @@ function dexBody() {
   const board = boards?.dexShare;
   if (!boards?.ok || !board) return waiting("The DEX Share Board");
   if (board.status !== "live" || !board.dexes.length) {
-    return `<section class="waiting" role="status"><h2>Not enough classified data yet</h2>
-      <p>The latest snapshot, from ${esc(formatAsOfWat(board.asOf))}, has no pool with a
-      known reserve. Without that, there is no share worth showing.</p></section>`;
+    return `<section class="waiting" role="status"><h2>Not enough data yet</h2>
+      <p>No pool with known reserve in the ${esc(formatAsOfWat(board.asOf))} snapshot.</p></section>`;
   }
   const windowNote = (label, w) => w?.baselineAt
-    ? `${label} change, compared with the snapshot from ${esc(formatAsOfWat(w.baselineAt))}${w.complete ? "" : " (partial window: the snapshots do not go back a full period yet)"}`
-    : `${label} change: no earlier snapshot yet`;
+    ? `${label} vs ${esc(formatAsOfWat(w.baselineAt))}${w.complete ? "" : " (partial)"}`
+    : `${label}: no baseline yet`;
   const rows = board.dexes.map((d, i) => `
     <tr>
       <td class="rank-cell">#${i + 1}</td>
@@ -758,13 +754,7 @@ function dexBody() {
       <td>${signedPp(d.d7.shareChangePp)}<br><span class="muted">${d.d7.migrationWins} wins · ${d.d7.migrationLosses} losses</span></td>
     </tr>`).join("");
   return `
-    <p class="board-note">Tracked reserve <strong>${esc(formatUsd(board.totalReserveUsd))}</strong>
-    across ${board.knownReservePools} pools with known reserve in the
-    ${esc(board.cohort ?? "tracked")} cohort, as of ${esc(formatAsOfWat(board.asOf))}.
-    ${board.unknownReservePools ? `${board.unknownReservePools} pool(s) had an unknown reserve. They are left out of the shares, not counted as $0.` : ""}
-    ${board.suspiciousPools ? `<span class="suspicion-note">⚠ ${suspiciousNote(board.suspiciousPools, board.suspiciousReserveUsd)}</span>` : ""}
-    <br>${windowNote("24h", board.windows.h24)}. ${windowNote("7d", board.windows.d7)}.
-    Wins and losses count the detected events in each window.</p>
+    <p class="board-note">${esc(board.cohort ?? "tracked")} cohort · ${esc(formatAsOfWat(board.asOf))}${board.unknownReservePools ? ` · ${board.unknownReservePools} unknown-reserve pools excluded (not $0)` : ""}${board.suspiciousPools ? ` · <span class="suspicion-note">⚠ ${suspiciousNote(board.suspiciousPools, board.suspiciousReserveUsd)}</span>` : ""} · ${windowNote("24h", board.windows.h24)} · ${windowNote("7d", board.windows.d7)}</p>
     <div class="stat-boxes">
       <div class="stat-box"><span class="stat-box-label">TRACKED RESERVE</span><span class="stat-box-value">${esc(formatUsd(board.totalReserveUsd) ?? "—")}</span></div>
       <div class="stat-box"><span class="stat-box-label">POOLS WITH KNOWN RESERVE</span><span class="stat-box-value">${board.knownReservePools}</span></div>
@@ -783,19 +773,16 @@ function zombieBody() {
   const z = boards?.zombie;
   if (!boards?.ok || !z) return waiting("The Zombie Liquidity stat");
   const t = z.thresholds;
-  const method = `A pool counts as zombie if its 24h volume is $${t.maxVolume24hUsd}
-    or less <em>and</em> it had ${t.maxTxns24h} or fewer transactions in 24h.
-    This covers the ${esc(z.cohort ?? "tracked")} cohort. If volume or transaction
-    data is missing, the pool is unclassified and reported on its own. It is
-    never folded into the headline number. Pools younger than ${t.minAgeHours}h
-    are too young to classify.`;
+  const method = `Zombie = ≤$${t.maxVolume24hUsd} volume + ≤${t.maxTxns24h} txns / 24h · ${esc(z.cohort ?? "tracked")} cohort · missing data = unclassified, never counted · &lt;${t.minAgeHours}h old = too young.`;
   if (z.status !== "live" || z.zombieShare == null) {
-    return `<section class="waiting" role="status"><h2>Not enough classified data yet</h2>
-      <p>The latest snapshot, from ${esc(formatAsOfWat(z.asOf))}, has no classified
-      reserve, so there is no zombie share worth showing yet.</p>
+    return `<section class="waiting" role="status"><h2>Not enough data yet</h2>
+      <p>No classified reserve in the ${esc(formatAsOfWat(z.asOf))} snapshot.</p>
       <p>${method}</p></section>`;
   }
-  const rows = z.byDex.map((d, i) => `
+  const isZeroRow = (d) => !d.zombiePools && !(d.zombieShare > 0);
+  const zeroCount = z.byDex.filter(isZeroRow).length;
+  const visibleDexes = zombieShowAll ? z.byDex : z.byDex.filter((d) => !isZeroRow(d));
+  const rows = visibleDexes.map((d) => { const i = z.byDex.indexOf(d); return `
     <tr>
       <td class="rank-cell">#${i + 1}</td>
       <td class="token-cell">${dexBadge(d.dex)}<span class="dex-name">${esc(d.dex)}</span>${d.suspiciousPools ? suspicionBadge({ reason: `${d.suspiciousPools} suspicious-reserve pool(s) on this DEX excluded from classified reserve (${formatUsd(d.suspiciousReserveUsd) ?? "unknown"} claimed).` }) : ""}</td>
@@ -803,18 +790,12 @@ function zombieBody() {
       <td>${esc(formatUsd(d.zombieReserveUsd) ?? "—")}</td>
       <td>${d.zombiePools} zombie · ${d.activePools} active</td>
       <td>${d.unclassifiedPools}${d.unclassifiedReserveUsd != null ? ` (${esc(formatUsd(d.unclassifiedReserveUsd))})` : ""}</td>
-    </tr>`).join("");
+    </tr>`; }).join("");
   return `
     <section class="headline-stat">
       <p class="headline-number">${pct(z.zombieShare)}</p>
-      <p>of classified tracked reserve is in zombie pools. That is
-      ${esc(formatUsd(z.zombieReserveUsd))} out of ${esc(formatUsd(z.classifiedReserveUsd))},
-      across ${z.zombiePools} zombie pools and ${z.activePools} active pools,
-      as of ${esc(formatAsOfWat(z.asOf))}.</p>
-      <p class="muted">${z.unclassifiedPools} pool(s) unclassified
-      ${z.unclassifiedReserveUsd != null ? `(${esc(formatUsd(z.unclassifiedReserveUsd))} reserve)` : "(reserve unknown)"};
-      ${z.tooYoungPools} too young to classify.
-      ${z.suspiciousPools ? `<span class="suspicion-note">⚠ ${suspiciousNote(z.suspiciousPools, z.suspiciousReserveUsd)}</span>` : ""} ${method}</p>
+      <p>${esc(formatUsd(z.zombieReserveUsd))} of ${esc(formatUsd(z.classifiedReserveUsd))} classified · ${z.zombiePools} zombie / ${z.activePools} active pools · ${esc(formatAsOfWat(z.asOf))}</p>
+      <p class="muted">${z.unclassifiedPools} unclassified${z.unclassifiedReserveUsd != null ? ` (${esc(formatUsd(z.unclassifiedReserveUsd))})` : ""} · ${z.tooYoungPools} too young${z.suspiciousPools ? ` · <span class="suspicion-note">⚠ ${suspiciousNote(z.suspiciousPools, z.suspiciousReserveUsd)}</span>` : ""}<br>${method}</p>
     </section>
     <div class="stat-boxes">
       <div class="stat-box"><span class="stat-box-label">ZOMBIE RESERVE</span><span class="stat-box-value">${esc(formatUsd(z.zombieReserveUsd) ?? "—")}</span></div>
@@ -824,35 +805,30 @@ function zombieBody() {
     </div>
     <div class="table-wrap market-wrap"><table class="board market-table">
       <thead><tr><th class="rank-cell">#</th><th class="token-cell">DEX / launchpad</th><th>Zombie share</th><th>Zombie reserve</th><th>Pools</th><th>Unclassified</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table></div>`;
+      <tbody>${rows || `<tr><td colspan="6" class="empty-cell">No DEX has a zombie pool in the latest snapshot.</td></tr>`}</tbody>
+    </table></div>
+    ${zeroCount ? `<button type="button" class="share-btn" data-zombie-toggle aria-expanded="${zombieShowAll}">${zombieShowAll ? "Hide" : "Show all"} ${zeroCount} DEX${zeroCount === 1 ? "" : "es"} with no zombie pools</button>` : ""}`;
 }
 
 function shareBody() {
   const recap = recapPanel();
   if (!feed?.ok || !feed.events?.length) {
-    if (recap) return recap + `<p class="board-note">Migration cards will appear here once moves are detected. Health cards are on each token's trail page.</p>`;
+    if (recap) return recap + `<p class="board-note">Migration cards appear once moves are detected. Health cards: token trail.</p>`;
     return `
     ${waiting("Share Cards")}
     <div class="grid">
-      <article class="card"><span class="tag">Migration card</span><h3>One detected move, one dated PNG</h3>
-        <p>Every event in the Migration Feed has a card button. It opens a preview of a
-        1200×630 card with the token, the from-DEX → to-DEX route, the amount
-        where known, and the evidence pool. The CoinGecko credit and as-of time
-        are printed on the card itself.</p></article>
-      <article class="card"><span class="tag">Health card</span><h3>Token Liquidity Health Score</h3>
-        <p>Each scored token on Token Trail gets the same kind of card: the score,
-        whether it is partial or full, and all five parts. If an input is
-        missing, the card says “no data” instead of guessing.</p></article>
+      <article class="card"><span class="tag">Migration card</span><h3>One move, one dated PNG</h3>
+        <p>1200×630 · route, amount, evidence, CoinGecko credit on-card.</p></article>
+      <article class="card"><span class="tag">Health card</span><h3>Liquidity Health Score</h3>
+        <p>Score + all five parts. Missing input = “no data”, never guessed.</p></article>
     </div>
-    <p class="board-note">Cards are never made from placeholder data. The card
-    buttons only appear next to real detected events and real scores.</p>`;
+    <p class="board-note">Real events and scores only — never placeholder data.</p>`;
   }
-  return recap + `<p class="board-note">Pick a detected migration to preview its
-    share card, then download or share it. It is a dated 1200×630 PNG with the CoinGecko credit printed on it.</p>
+  return recap + `<p class="board-note">Tap a move to preview its card (dated 1200×630 PNG).</p>
     <div class="grid">${feed.events.map(eventCard).join("")}</div>`;
 }
 
+let zombieShowAll = false; // zero-zombie DEX rows collapsed until asked
 let lastTrail = null;
 let requestedTrail = null; // survives re-renders (loadAll renders again)
 let renderedTrailFor = null;
@@ -877,10 +853,7 @@ function chartPanelHtml(t) {
   return `
   <section class="insight-block chart-block">
     <h2>Top pool price · ${esc(top.dex)}</h2>
-    <p class="board-note">Candles from the pool with the most tracked reserve
-    (${esc(formatUsd(top.reserveUsd) ?? "reserve unknown")})${suspicionBadge(top.suspicion)}. Hover or tap a candle
-    to read its open, high, low, close and volume. This is price context for
-    the liquidity story, not a trading signal.</p>
+    <p class="board-note">Top pool by reserve (${esc(formatUsd(top.reserveUsd) ?? "unknown")})${suspicionBadge(top.suspicion)} · tap candles for OHLCV · context, not a signal.</p>
     <div class="chart-toolbar">
       <div class="tf-switch" role="group" aria-label="Chart timeframe">${buttons}</div>
       <p class="chart-readout" id="chart-readout">Loading candles…</p>
@@ -978,7 +951,7 @@ async function loadOhlcv(scope, timeframe, { silent = false } = {}) {
   } catch (err) {
     if (ohlcvState.pool !== pool || ohlcvState.timeframe !== timeframe) return;
     if (keepCandles.length) return; // silent refresh failed: keep last good chart
-    wrap.innerHTML = `<p class="chart-state">Price history unavailable for this panel. ${esc(err.message)} The rest of the trail above is still live.</p>`;
+    wrap.innerHTML = `<p class="chart-state">Price history unavailable. ${esc(err.message)}</p>`;
     readout.textContent = "No candles loaded.";
   }
 }
@@ -1056,7 +1029,7 @@ function trailHtml(t) {
   <section class="headline-stat">
     <p class="eyebrow">${esc(tok.symbol ?? "Token")}${tok.name && tok.name !== tok.symbol ? ` · ${esc(tok.name)}` : ""}</p>
     <p class="headline-number">${t.health.score != null ? t.health.score.toFixed(1) : "—"}<span class="headline-unit"> / 100</span></p>
-    <p>Liquidity Health Score: ${esc(t.health.label)}. ${t.verdict ? esc(t.verdict) : ""}</p>
+    <p>Health: ${esc(t.health.label)}${t.verdict ? ` · ${esc(t.verdict)}` : ""}</p>
     ${tok.suspiciousPools ? `<p class="suspicion-note">⚠ ${suspiciousNote(tok.suspiciousPools, tok.suspiciousReserveUsd)}</p>` : ""}
     <p class="muted">${flags}</p>
     <div class="stat-boxes trail-stats">
@@ -1072,19 +1045,19 @@ function trailHtml(t) {
   </section>
   ${chartPanelHtml(t)}
   <section class="insight-block"><h2>Fragmentation: ${esc(frag.label)}</h2>
-    <p class="board-note">${frag.poolCount} pool(s) across ${frag.dexCount} DEX(es)${frag.topPoolShare != null ? `. The top pool holds ${pct(frag.topPoolShare)} of the tracked reserve, and the effective pool count is ${frag.effectivePools}` : ""}. Each segment's width is that pool's share of the tracked reserve.</p>
+    <p class="board-note">${frag.poolCount} pools · ${frag.dexCount} DEXes${frag.topPoolShare != null ? ` · top pool ${pct(frag.topPoolShare)} · eff. pools ${frag.effectivePools}` : ""}</p>
     ${fragBar ? `<div class="frag-bar" role="img" aria-label="Pool share of tracked reserve">${fragBar}</div>` : ""}
     <div class="table-wrap market-wrap"><table class="board market-table">
       <thead><tr><th class="rank-cell">#</th><th class="token-cell">Pool</th><th>MCAP</th><th>Price</th><th>Age</th><th>TXNS 24H</th><th>Volume 24H</th><th>Traders</th><th>Reserve</th><th>Share</th><th>24H %</th><th>Evidence</th></tr></thead>
       <tbody>${poolRows || `<tr><td colspan="12" class="empty-cell">No pools returned for this token.</td></tr>`}</tbody>
     </table></div>
-    <p class="attribution-line">Data: CoinGecko API · as of ${esc(formatAsOfWat(t.asOf))} · panels: pools ${esc(t.panels.pools)}, info ${esc(t.panels.info)}, data ${esc(t.panels.data)}, holders ${esc(t.panels.holders ?? "unavailable")}</p>
+    <p class="attribution-line">Data: CoinGecko API · ${esc(formatAsOfWat(t.asOf))} · pools ${esc(t.panels.pools)} · info ${esc(t.panels.info)} · holders ${esc(t.panels.holders ?? "unavailable")}</p>
   </section>`;
 }
 
 async function traceToken(address, out) {
   out.innerHTML = `<section class="waiting" role="status"><h2><span class="pulse" aria-hidden="true"></span>Tracing…</h2>
-    <p>Pulling this token's pools, token info and market data from CoinGecko: <code>${esc(address)}</code>.</p></section>`;
+    <p><code>${esc(address)}</code></p></section>`;
   try {
     const res = await fetch(`/api/trail/${encodeURIComponent(address)}`);
     const body = await res.json();
@@ -1095,7 +1068,7 @@ async function traceToken(address, out) {
     wireTrailButtons(out);
   } catch (err) {
     out.innerHTML = `<section class="waiting" role="status"><h2>Trail unavailable</h2>
-      <p>${esc(err.message)} PoolHop will not show a made-up trail instead.</p></section>`;
+      <p>${esc(err.message)} No made-up trail shown.</p></section>`;
   }
 }
 
@@ -1151,12 +1124,9 @@ function wireTrailButtons(scope, { silentChart = false } = {}) {
 const views = {
   feed: () => `
     <section class="hero">
-      <p class="eyebrow">01 · Migration Feed · Detected Events</p>
-      <h1>Where Solana liquidity moves, and when.</h1>
-      <p class="lede">PoolHop watches Solana's long tail for launchpad graduations,
-      new pools on other DEXes, and large liquidity adds and removes. It works
-      from timestamped CoinGecko snapshots. Every move is marked as detected
-      and links to the pool it came from, so you can check it yourself.</p>
+      <p class="eyebrow">01 · Migration Feed</p>
+      <h1>Where Solana liquidity moves.</h1>
+      <p class="lede">Graduations, new pools, big moves — detected, evidence linked.</p>
       ${attribution()}
     </section>
     ${digestStrip()}
@@ -1166,23 +1136,16 @@ const views = {
     ${feedBody()}
     ${insightsSections()}
     ${feed?.events?.length ? "" : `<div class="grid">
-      <article class="card"><span class="tag">Detected</span><h3>Launchpad graduations</h3>
-        <p>A token finishes its launchpad bonding curve and moves to a DEX pool. The destination pool is linked.</p></article>
-      <article class="card"><span class="tag">Detected</span><h3>New pools for known tokens</h3>
-        <p>A token that is already tracked somewhere opens a new pool on another DEX. It only counts if the pool opens with real money in it: at least $10,000, and at least 10% of what was tracked before.</p></article>
-      <article class="card"><span class="tag">Detected</span><h3>Large liquidity events</h3>
-        <p>One add or remove of $25,000 or more, with the transaction linked as evidence.</p></article>
+      <article class="card"><span class="tag">Detected</span><h3>Launchpad graduations</h3><p>Bonding curve done → DEX pool, linked.</p></article>
+      <article class="card"><span class="tag">Detected</span><h3>New pools for known tokens</h3><p>≥$10,000 and ≥10% of prior tracked reserve.</p></article>
+      <article class="card"><span class="tag">Detected</span><h3>Large liquidity events</h3><p>Single add/remove ≥$25,000, tx linked.</p></article>
     </div>`}`,
 
   trail: () => `
     <section class="hero">
-      <p class="eyebrow">02 · Token Trail · Cross-DEX Liquidity Structure</p>
+      <p class="eyebrow">02 · Token Trail</p>
       <h1>Where did this token's liquidity go?</h1>
-      <p class="lede">Paste a Solana token address. You will see its pools across DEXes
-      in the order they were created, the top pool's price chart, how holders
-      are spread and whether their count is growing, the safety flags, and a
-      Liquidity Health Score with every part shown. Nothing is hidden inside
-      the score.</p>
+      <p class="lede">Pools across DEXes · health score · safety flags.</p>
       ${attribution()}
     </section>
     <form class="search-row" id="trail-form">
@@ -1190,152 +1153,114 @@ const views = {
       <button type="submit">Trace liquidity</button>
     </form>
     <div id="trail-result">${status.connected || feed?.ok
-      ? `<section class="waiting" role="status"><h2>Ready when you are</h2>
-         <p>Paste a Solana token address above, or click a token in the
-         fragmentation board or graduation watch. Either way, you get its pools
-         across DEXes and its Liquidity Health Score.</p></section>`
+      ? `<section class="waiting" role="status"><h2>Paste an address, or tap a token in the boards.</h2></section>`
       : waiting("Token Trail")}</div>`,
 
   dex: () => `
     <section class="hero">
-      <p class="eyebrow">03 · DEX Share Board · Reserve Distribution</p>
+      <p class="eyebrow">03 · DEX Share</p>
       <h1>Who holds the reserve?</h1>
-      <p class="lede">Each Solana DEX and launchpad's share of the tracked long-tail
-      reserve, plus who gained or lost ground from detected moves over the last
-      24 hours and 7 days.</p>
+      <p class="lede">Reserve share by DEX · 24h / 7d change.</p>
       ${attribution()}
     </section>
     ${dexBody()}`,
 
   zombie: () => `
     <section class="hero">
-      <p class="eyebrow">04 · Zombie Liquidity · Inactive Reserve</p>
-      <h1>Money sitting in pools nobody trades.</h1>
-      <p class="lede">How much tracked reserve is stuck in pools with almost no
-      volume or transactions in 24 hours, split by DEX. The exact cutoff is
-      written next to the number, so you know what “zombie” means here.</p>
+      <p class="eyebrow">04 · Zombie Liquidity</p>
+      <h1>Money in pools nobody trades.</h1>
+      <p class="lede">By DEX. Cutoff next to the number.</p>
       ${attribution()}
     </section>
     ${zombieBody()}`,
 
   share: () => `
     <section class="hero">
-      <p class="eyebrow">05 · Share Cards · Dated Media Export</p>
-      <h1>Turn a detected move into a card you can post.</h1>
-      <p class="lede">Preview a dated PNG card of a detected migration or a token's
-      Liquidity Health Score, ready for X or a newsletter. The CoinGecko credit
-      and as-of time are printed on the image.</p>
+      <p class="eyebrow">05 · Share Cards</p>
+      <h1>Post a detected move.</h1>
+      <p class="lede">Dated PNG cards from real moves.</p>
       ${attribution()}
     </section>
     ${shareBody()}`,
 
   methodology: () => `
+    <section class="hero">
+      <p class="eyebrow">06 · Methodology</p>
+      <h1>How PoolHop works.</h1>
+      <p class="lede">Every threshold and formula, published.</p>
+      ${attribution()}
+    </section>
     <section class="prose">
-      <p class="eyebrow">06 · Methodology · Detection Rules &amp; Scoring Formula</p>
-      <h2>How PoolHop detects a migration</h2>
-      <p>PoolHop takes timestamped snapshots of Solana pools from the CoinGecko
-      API: top by reserve, trending, and newest, five pages of each, deduped
-      by pool address. Then it compares each snapshot with the one before it.
-      For the largest pools, it also pulls liquidity events on the DEXes where
-      CoinGecko tracks them. Every event is labelled <strong>detected</strong>.
-      That word matters: PoolHop is reading changes between snapshots, not
-      watching the chain live, so it does not claim certainty it does not have.
-      Each event carries the pool addresses it came from, so anyone can check
-      it on an explorer. When in doubt, PoolHop would rather miss a move than
-      report one that did not happen.</p>
+      <h2>Detection</h2>
+      <ul>
+        <li>Timestamped CoinGecko snapshots: top / trending / newest Solana pools, 5 pages each, deduped. Each capture is compared with the last; liquidity events pulled for the largest pools where CoinGecko tracks them.</li>
+        <li>Every event is <strong>detected</strong> — read from snapshot changes, not watched live on-chain. Pool addresses are linked so anyone can check. When in doubt, PoolHop misses a move rather than invent one.</li>
+      </ul>
       <table>
-        <tr><th>Event</th><th>Published threshold</th></tr>
-        <tr><td>Launchpad graduation</td><td>The launchpad marks graduation complete, or a migrated destination pool appears, for a tracked token.</td></tr>
-        <tr><td>New pool for known token</td><td>Opens with at least $10,000 reserve <em>and</em> at least 10% of the token's previously tracked reserve.</td></tr>
-        <tr><td>Large liquidity add / remove</td><td>Single event of at least $25,000 reported by the API.</td></tr>
+        <tr><th>Event</th><th>Threshold</th></tr>
+        <tr><td>Launchpad graduation</td><td>Graduation marked complete, or migrated destination pool appears.</td></tr>
+        <tr><td>New pool for known token</td><td>≥$10,000 reserve <em>and</em> ≥10% of prior tracked reserve.</td></tr>
+        <tr><td>Large add / remove</td><td>Single event ≥$25,000.</td></tr>
       </table>
 
       <h2>Liquidity Health Score (0–100)</h2>
-      <p>The formula is published below, and every part shows the numbers that
-      went into it. If an input is missing, that part is marked “no data”, the
-      total is worked out from what is left, and the score is labelled partial.
-      PoolHop does not quietly fill in a guess.</p>
+      <p>Missing input = “no data”, score worked out from the rest, labelled partial. No guesses filled in.</p>
       <table>
-        <tr><th>Component</th><th>Max</th><th>What it measures</th></tr>
-        <tr><td>Consolidation</td><td>25</td><td>How much of the token's tracked reserve sits in its top pool. Liquidity spread thin across many pools scores lower.</td></tr>
-        <tr><td>Depth</td><td>20</td><td>Reserve relative to fully diluted valuation, log-scaled between 0.1% and 20%.</td></tr>
-        <tr><td>Activity</td><td>20</td><td>24-hour volume compared with reserve, plus the balance between buyers and sellers.</td></tr>
-        <tr><td>Holder structure</td><td>15</td><td>7-day holder-count trend and top-10 holder concentration.</td></tr>
-        <tr><td>Safety</td><td>20</td><td>GT score, mint/freeze authority, honeypot flag, developer holding share.</td></tr>
+        <tr><th>Part</th><th>Max</th><th>Measures</th></tr>
+        <tr><td>Consolidation</td><td>25</td><td>Share of tracked reserve in the top pool.</td></tr>
+        <tr><td>Depth</td><td>20</td><td>Reserve vs FDV, log-scaled 0.1%–20%.</td></tr>
+        <tr><td>Activity</td><td>20</td><td>24h volume vs reserve + buyer/seller balance.</td></tr>
+        <tr><td>Holder structure</td><td>15</td><td>7d holder trend + top-10 concentration.</td></tr>
+        <tr><td>Safety</td><td>20</td><td>GT score, mint/freeze authority, honeypot, developer share.</td></tr>
       </table>
+      <ul>
+        <li>Chart: top-pool candles (1m/1H/1D) + volume. Context only, never a signal.</li>
+        <li>Holder trend: first vs last count in CoinGecko's 7d series. Missing/thin series → concentration only, partial, named.</li>
+      </ul>
 
-      <h2>Token Trail chart and holder trend</h2>
-      <p>The price chart shows candles for the token's top pool by tracked
-      reserve, at 1-minute, 1-hour or 1-day steps, with volume under the
-      price. It is there as context for the liquidity story. PoolHop does
-      not turn it into a buy or sell signal. The holder trend compares the
-      first and last holder counts in CoinGecko's 7-day holders series for
-      the token. That trend feeds the holder-structure part of the health
-      score. If the series is missing or too thin to state a trend, that
-      part falls back to top-10 concentration alone and the score is
-      labelled partial, with the missing input named.</p>
-
-      <h2>DEX Share Board</h2>
-      <p>Shares come from the latest snapshot: each DEX's known reserve divided
-      by the total known tracked reserve. Pools with an unknown reserve are
-      counted and left out of that total. They are never treated as $0. The
-      24h and 7d changes compare against the snapshot closest to that far back.
-      If the snapshots do not go back a full window yet, the board says so and
-      gives the date of the snapshot it actually used. Wins and losses count
-      detected events in the window.</p>
+      <h2>DEX Share</h2>
+      <ul>
+        <li>Share = DEX known reserve ÷ total known tracked reserve (latest snapshot).</li>
+        <li>Unknown reserve: counted, excluded — never $0.</li>
+        <li>24h / 7d vs closest snapshot that far back; partial windows say so, with the date used. Wins/losses = detected events in window.</li>
+      </ul>
 
       <h2>Suspicious reserve</h2>
-      <p>Some pools claim a huge reserve that nobody trades against — for
-      example a new pool stating hundreds of millions of dollars of reserve
-      with a few hundred dollars of daily volume. That reserve is almost
-      certainly inflated, and counting it would poison every total on this
-      site. So a pool is flagged <strong>⚠ Suspicious reserve</strong> when
-      its reserve is at least $1,000,000 <em>and</em> its 24-hour volume is
-      under 0.1% of that reserve. For scale, the quietest legitimate
-      million-dollar pool in our captures still traded about 0.5% of its
-      reserve in a day. Flagged pools stay listed and labelled everywhere
-      they appear — tables, feed, token trail, cards, CSV — but their
-      reserve is excluded from tracked reserve, DEX shares, zombie share,
-      flow amounts and health-score inputs, and the excluded count and
-      claimed amount are shown next to the totals. It is a sanity check,
-      not proof of a scam, and a pool with unknown volume is never flagged
-      on missing data.</p>
+      <ul>
+        <li>Flagged <strong>⚠ Suspicious reserve</strong>: reserve ≥$1,000,000 <em>and</em> 24h volume &lt;0.1% of reserve. (Quietest legit $1M+ pool in our captures: ~0.5%/day.)</li>
+        <li>Stay listed + labelled everywhere; excluded from tracked reserve, DEX/zombie shares, flow, health inputs. Excluded count + claimed amount shown by totals.</li>
+        <li>Sanity check, not proof of a scam. Unknown volume never flags.</li>
+      </ul>
 
       <h2>Zombie Liquidity</h2>
-      <p>A pool is <strong>zombie</strong> if its 24-hour volume is $100 or less
-      <em>and</em> it had 5 or fewer transactions in 24 hours. The headline share
-      is zombie reserve divided by classified reserve, meaning zombie plus
-      active. If volume or transaction data is missing, the pool is
-      <strong>unclassified</strong> and its reserve is reported separately.
-      Pools younger than 24 hours are too young to classify. The cohort is
-      named next to every figure.</p>
+      <ul>
+        <li>Zombie: 24h volume ≤$100 <em>and</em> ≤5 txns.</li>
+        <li>Headline = zombie ÷ classified (zombie + active) reserve.</li>
+        <li>Missing data = unclassified, reported separately. &lt;24h old = too young. Cohort named by every figure.</li>
+      </ul>
 
-      <h2>Flow, fragmentation, graduation watch</h2>
-      <p>The flow diagram only draws detected events that have both a from-DEX
-      and a to-DEX. Single-sided adds and removes are counted, but no route is
-      invented for them. Fragmentation ranks tracked tokens with at least
-      $25,000 in tracked reserve and 2 or more pools, by effective pool count:
-      1 ÷ the sum of squared pool shares. A score of 1.0 means one pool
-      effectively holds everything. Graduation watch lists launchpad pools in
-      the latest snapshot by reserve. It is a watch list, not a prediction.
-      The “today in liquidity” digest and the sparklines come from the same
-      dated snapshots. With only one snapshot, there is nothing to compare
-      against yet, so detection starts at the next capture.</p>
+      <h2>Flow · fragmentation · graduation watch</h2>
+      <ul>
+        <li>Flow draws only events with both from- and to-DEX. Single-sided counted, no route invented.</li>
+        <li>Fragmentation: ≥$25,000 reserve, 2+ pools, ranked by effective pool count (1 ÷ Σ share²; 1.0 = one pool holds all).</li>
+        <li>Graduation watch: launchpad pools by reserve. Watch list, not a prediction.</li>
+        <li>Digest + sparklines from the same snapshots; detection starts at the second capture.</li>
+      </ul>
 
       <h2>Share Cards</h2>
-      <p>Cards are made in your browser from a real detected event or a real
-      health score. Never from placeholder data. If a figure is missing, it is
-      left off the card. Partial scores say they are partial. Every card
-      carries “Data: CoinGecko API” and its as-of time in WAT.</p>
+      <ul>
+        <li>Built in-browser from a real event/score. Never placeholder data; missing figures left off; partial says partial.</li>
+        <li>Every card: “Data: CoinGecko API” + as-of time (WAT).</li>
+      </ul>
 
       <h2>Honest data rules</h2>
       <ul>
-        <li>No sample or made-up market data, ever. Without a live connection, the page shows a waiting state instead.</li>
-        <li>If data is stale, the page says so and shows its as-of time. If one endpoint is blocked, only its panel goes down, with the reason shown.</li>
-        <li>Every data view carries “Data: CoinGecko API” and an as-of timestamp in WAT.</li>
-        <li>Snapshots are append-only. Old captures are never overwritten, so any detected event can be checked against the captures it came from.</li>
-        <li>Between full captures, a quick scan of new and trending pools runs every 2 minutes, so a graduation or a new pool usually shows within about 2 minutes instead of waiting for the next full capture. Quick-scan moves are marked as detected, same as full-capture ones, and the next full capture confirms them. The server pushes each update to this page the moment it lands. Numbers only change when real new data arrives. If the connection drops, the last good data stays on screen and the status bar says so.</li>
-        <li>API credits are counted as the server spends them. If spending ever gets close to the budget, the quick scan slows down, then pauses. Full captures keep running either way, and the status bar says which mode the scan is in.</li>
+        <li>No sample or made-up data, ever. No live connection = waiting state.</li>
+        <li>Stale data says so, with as-of time. A blocked endpoint takes down only its panel, reason shown.</li>
+        <li>Every view: “Data: CoinGecko API” + as-of (WAT).</li>
+        <li>Snapshots append-only — events stay checkable against their captures.</li>
+        <li>Quick scan (new + trending) every 2m between full captures; moves marked detected, confirmed by next capture; updates pushed live. Connection drop = last good data stays, status bar says so.</li>
+        <li>API credits counted as spent; near budget, quick scan slows then pauses. Full captures always run.</li>
       </ul>
       ${attribution()}
     </section>`,
@@ -1782,6 +1707,9 @@ function render({ preserveScroll = false } = {}) {
         }
       });
     }
+  });
+  document.querySelector("[data-zombie-toggle]")?.addEventListener("click", () => {
+    zombieShowAll = !zombieShowAll; render({ preserveScroll: true });
   });
   document.querySelectorAll("[data-market-mode]").forEach((btn) => {
     btn.addEventListener("click", () => { marketMode = btn.dataset.marketMode; render({ preserveScroll: true }); });
