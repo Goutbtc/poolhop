@@ -21,7 +21,8 @@
 //                       amountUsd, at (ISO), txHash|null }]
 // }
 
-import { mkdir, writeFile, readdir, readFile } from "node:fs/promises";
+import { mkdir, writeFile, readdir, readFile, link, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
@@ -57,13 +58,25 @@ export function snapshotFilename(snapshot) {
   return `${stamp}__${snapshot.cohort}.json`;
 }
 
-// Append-only: refuses to overwrite an existing snapshot file.
+// Append-only: refuses to overwrite an existing snapshot file. The
+// write is atomic — full contents land in a temp file first, then a
+// hard link publishes it under the final name in one step (link fails
+// with EEXIST if the snapshot already exists, preserving append-only
+// semantics; a crash mid-write leaves only a temp file, never a
+// truncated snapshot). Temp names never end in .json, so listings
+// ignore them.
 export async function appendSnapshot(dir, snapshot) {
   const { ok, errors } = validateSnapshot(snapshot);
   if (!ok) throw new Error(`Invalid snapshot: ${errors.join("; ")}`);
   await mkdir(dir, { recursive: true });
   const file = path.join(dir, snapshotFilename(snapshot));
-  await writeFile(file, JSON.stringify(snapshot, null, 2) + "\n", { flag: "wx" });
+  const tmp = `${file}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    await writeFile(tmp, JSON.stringify(snapshot, null, 2) + "\n", { flag: "wx" });
+    await link(tmp, file);
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
   return file;
 }
 

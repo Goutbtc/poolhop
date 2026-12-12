@@ -1689,7 +1689,7 @@ function render({ preserveScroll = false } = {}) {
         board.asOf, "CoinGecko API",
       ]),
     ];
-    const csv = rows.map((r) => r.map((c) => `"${String(c).replaceAll('"', '""')}"`).join(",")).join("\n");
+    const csv = toCsv(rows); // same spreadsheet-formula guard as the recap export
     triggerDownload(URL.createObjectURL(new Blob([csv], { type: "text/csv" })), "poolhop-dex-share-board.csv");
   });
   document.querySelectorAll("[data-trail-token]").forEach((el) => {

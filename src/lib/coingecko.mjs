@@ -60,6 +60,7 @@ export class CoinGeckoClient {
     const hit = this.cache.get(pathname);
     if (hit && Date.now() - hit.at < this.cacheMs) return hit.result;
     this.callsMade += 1;
+    let result;
     try {
       const res = await this.fetchImpl(`${COINGECKO_BASE}${pathname}`, {
         headers: { "x-cg-pro-api-key": this.apiKey, accept: "application/json" },
@@ -67,24 +68,31 @@ export class CoinGeckoClient {
       });
       if (!res.ok) {
         // Per-panel degradation: caller shows the reason, other panels stay live.
-        return {
+        result = {
           ok: false,
           status: res.status === 429 ? "rate-limited" : "upstream-error",
           httpStatus: res.status,
           asOf: null,
           error: `CoinGecko API returned HTTP ${res.status} for this panel.`,
         };
+      } else {
+        const data = await res.json();
+        result = { ok: true, status: "live", data, asOf: new Date().toISOString() };
       }
-      const data = await res.json();
-      const result = { ok: true, status: "live", data, asOf: new Date().toISOString() };
+    } catch (err) {
+      result = { ok: false, status: "network-error", asOf: null, error: String(err?.message ?? err) };
+    }
+    // Cache failures too (negative cache, same TTL): a bad token address
+    // retried in a loop must not cost fresh credits every time. With
+    // cacheMs 0 (capture client) entries are never fresh, so captures
+    // and fast scans still always hit the API.
+    if (this.cacheMs > 0) {
       this.cache.set(pathname, { at: Date.now(), result });
       // Bounded cache: arbitrary token lookups must not grow memory forever.
       while (this.cache.size > this.maxCacheEntries) {
         this.cache.delete(this.cache.keys().next().value);
       }
-      return result;
-    } catch (err) {
-      return { ok: false, status: "network-error", asOf: null, error: String(err?.message ?? err) };
     }
+    return result;
   }
 }

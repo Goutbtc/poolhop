@@ -4,12 +4,16 @@
 // delta payloads, no market data over the stream, no secrets.
 
 export const SSE_MAX_CLIENTS = 200;
+export const SSE_MAX_PER_IP = 5;
 export const SSE_HEARTBEAT_MS = 25_000;
 
 export class SseHub {
-  constructor({ maxClients = SSE_MAX_CLIENTS, heartbeatMs = SSE_HEARTBEAT_MS } = {}) {
+  constructor({ maxClients = SSE_MAX_CLIENTS, maxPerIp = SSE_MAX_PER_IP, heartbeatMs = SSE_HEARTBEAT_MS } = {}) {
     this.clients = new Set();
+    this.clientIps = new Map(); // res -> ip, for the per-IP cap
+    this.ipCounts = new Map();
     this.maxClients = maxClients;
+    this.maxPerIp = maxPerIp;
     this.heartbeatMs = heartbeatMs;
     this.timer = null;
   }
@@ -18,16 +22,37 @@ export class SseHub {
     return this.clients.size;
   }
 
-  /** Returns false when at capacity (caller answers 503, browser polls). */
-  add(res) {
+  /** True when a new stream from this IP fits both caps. */
+  canAdd(ip = null) {
     if (this.clients.size >= this.maxClients) return false;
+    if (ip && (this.ipCounts.get(ip) ?? 0) >= this.maxPerIp) return false;
+    return true;
+  }
+
+  /** Returns false when at capacity (caller answers 503, browser polls).
+      The per-IP cap stops one visitor holding every slot and pushing
+      everyone else onto polling; 5 covers a household of tabs. */
+  add(res, ip = null) {
+    if (!this.canAdd(ip)) return false;
     this.clients.add(res);
+    if (ip) {
+      this.clientIps.set(res, ip);
+      this.ipCounts.set(ip, (this.ipCounts.get(ip) ?? 0) + 1);
+    }
     this.#ensureHeartbeat();
     return true;
   }
 
   remove(res) {
-    this.clients.delete(res);
+    if (this.clients.delete(res)) {
+      const ip = this.clientIps.get(res);
+      if (ip) {
+        this.clientIps.delete(res);
+        const left = (this.ipCounts.get(ip) ?? 1) - 1;
+        if (left > 0) this.ipCounts.set(ip, left);
+        else this.ipCounts.delete(ip);
+      }
+    }
     if (!this.clients.size && this.timer) {
       clearInterval(this.timer);
       this.timer = null;

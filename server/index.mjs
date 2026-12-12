@@ -24,6 +24,7 @@ import {
   emptyFastState, DEFAULT_CREDIT_BUDGET,
 } from "../src/lib/fastscan.mjs";
 import { SseHub, sseHeaders } from "../src/lib/sse.mjs";
+import { SECURITY_HEADERS, clientIp, createRateLimiter, createPayloadCache } from "../src/lib/httpguard.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -106,12 +107,12 @@ function liveStatus() {
 let snapshotCache = { signature: null, snapshots: [] };
 async function loadSnapshots() {
   const names = await listSnapshots(snapshotDir).catch(() => []);
-  const parts = [];
-  for (const name of names) {
-    const s = await stat(path.join(snapshotDir, name)).catch(() => null);
-    parts.push(`${name}:${s?.mtimeMs ?? 0}:${s?.size ?? 0}`);
-  }
-  const signature = parts.join("|");
+  // Snapshots are append-only and immutable once written, so the file
+  // list plus the newest file's stat is a sound signature — stat-ing
+  // every capture on every poll was most of the remaining feed cost.
+  const latestName = names[names.length - 1];
+  const s = latestName ? await stat(path.join(snapshotDir, latestName)).catch(() => null) : null;
+  const signature = `${names.join("|")}:${s?.mtimeMs ?? 0}:${s?.size ?? 0}`;
   if (signature !== snapshotCache.signature) {
     snapshotCache = { signature, snapshots: await readAllSnapshots(snapshotDir).catch(() => []) };
   }
@@ -133,11 +134,51 @@ async function mergedEventsFrom(snapshots) {
   return mergeEvents(eventsFrom(snapshots), fastState.events);
 }
 
+// Computed feed/boards views, cached by snapshot signature + fast-scan
+// state. Without this every poll re-ran migration detection over all
+// snapshot pairs plus full insights (~0.2-0.3s CPU, ~445KB) per visitor.
+// A new capture changes the signature and a fast scan changes
+// lastScanAt/events, so invalidation is immediate; liveStatus() (credit
+// estimate, next scan) is still computed fresh per request. No
+// Cache-Control is added: the browser must refetch after an SSE update,
+// and the payload's own asOf label stays the freshness source of truth.
+const derivedCache = createPayloadCache();
+async function derivedViews(snapshots) {
+  await ensureFastState();
+  const key = `${snapshotCache.signature}|${fastState.lastScanAt ?? ""}|${fastState.events.length}`;
+  return derivedCache.get(key, () => {
+    const events = mergeEvents(eventsFrom(snapshots), fastState.events);
+    return { snapshots, events, insights: computeInsights(snapshots, events), boards: null };
+  });
+}
+
 const MIME = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png" };
 
-function json(res, code, body) {
-  res.writeHead(code, { "content-type": "application/json" });
+function json(res, code, body, extraHeaders = {}) {
+  res.writeHead(code, { "content-type": "application/json", ...SECURITY_HEADERS, ...extraHeaders });
   res.end(JSON.stringify(body));
+}
+
+// Credit-spending routes (trail, OHLCV, proxy) are rate limited per IP:
+// 30/min burst is far above judge browsing (a trail view is 1 request,
+// timeframe clicks are a few) but stops a script burning the CoinGecko
+// budget with varying addresses. A generous global bucket backstops
+// spoofed X-Forwarded-For churn. Snapshot views, status, SSE and static
+// files spend no credits and are not limited here.
+const creditLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
+const creditGlobalLimiter = createRateLimiter({ limit: 300, windowMs: 60_000 });
+function guardCreditRoute(req, res) {
+  if (!client.connected) return true; // keyless: no credits to protect
+  const perIp = creditLimiter.check(clientIp(req));
+  const global = perIp.ok ? creditGlobalLimiter.check("global") : perIp;
+  if (perIp.ok && global.ok) return true;
+  const retryAfterSeconds = Math.max(perIp.retryAfterSeconds, global.retryAfterSeconds);
+  json(res, 429, {
+    ok: false, status: "rate-limited",
+    error: "Too many lookups from this connection. Wait a few seconds and try again.",
+    retryAfterSeconds, attribution: "Data: CoinGecko API",
+  }, { "retry-after": String(retryAfterSeconds) });
+  return false;
 }
 
 // Whitelisted proxy routes -> CoinGecko endpoint builders. Anything else 404s,
@@ -152,7 +193,7 @@ const PROXY_ROUTES = [
   [/^\/api\/pool\/([A-Za-z0-9]+)\/liquidity-events$/, (m) => ENDPOINTS.liquidityEvents(m[1])],
 ];
 
-const server = createServer(async (req, res) => {
+async function handleRequest(req, res) {
   // Read-only tool: nothing here accepts writes.
   if (req.method !== "GET" && req.method !== "HEAD") {
     return json(res, 405, { ok: false, status: "method-not-allowed" });
@@ -189,11 +230,12 @@ const server = createServer(async (req, res) => {
   // refetches the JSON views. Flag off -> 404, browser keeps polling.
   if (url.pathname === "/api/stream") {
     if (!liveEnabled) return json(res, 404, { ok: false, status: "live-updates-off" });
-    if (sseHub.size >= sseHub.maxClients) {
+    const ip = clientIp(req);
+    if (!sseHub.canAdd(ip)) {
       return json(res, 503, { ok: false, status: "stream-full", error: "Too many live connections; polling instead." });
     }
-    res.writeHead(200, sseHeaders());
-    sseHub.add(res);
+    res.writeHead(200, { ...sseHeaders(), ...SECURITY_HEADERS });
+    sseHub.add(res, ip);
     res.write(`event: hello\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`);
     req.on("close", () => sseHub.remove(res));
     return;
@@ -203,7 +245,8 @@ const server = createServer(async (req, res) => {
   // with no captures yet they report waiting, never sample data.
   if (url.pathname === "/api/feed" || url.pathname === "/api/boards") {
     const snapshots = await loadSnapshots();
-    const events = await mergedEventsFrom(snapshots);
+    const derived = await derivedViews(snapshots);
+    const { events, insights } = derived;
     const latest = snapshots[snapshots.length - 1] ?? null;
     if (url.pathname === "/api/feed") {
       return json(res, 200, {
@@ -216,17 +259,18 @@ const server = createServer(async (req, res) => {
         latestFastScanAt: fastState.lastScanAt,
         live: liveStatus(),
         events: events.slice(0, 100),
-        insights: computeInsights(snapshots, events),
+        insights,
         attribution: "Data: CoinGecko API",
       });
     }
+    derived.boards ??= aggregateBoards(derived.snapshots, events);
     return json(res, 200, {
       ok: Boolean(latest),
       status: latest ? "live" : "waiting-for-live-data",
       asOf: latest?.capturedAt ?? null,
       snapshotCount: snapshots.length,
-      ...aggregateBoards(snapshots, events),
-      insights: computeInsights(snapshots, events),
+      ...derived.boards,
+      insights,
       attribution: "Data: CoinGecko API",
     });
   }
@@ -236,6 +280,7 @@ const server = createServer(async (req, res) => {
   // Each panel degrades independently; the key never leaves this process.
   const trailMatch = url.pathname.match(/^\/api\/trail\/([A-Za-z0-9]{32,44})$/);
   if (trailMatch) {
+    if (!guardCreditRoute(req, res)) return;
     const address = trailMatch[1];
     if (!client.connected) {
       return json(res, 503, {
@@ -274,6 +319,7 @@ const server = createServer(async (req, res) => {
       return json(res, 400, { ok: false, status: "bad-timeframe", error: "Timeframe must be minute, hour or day.", attribution: "Data: CoinGecko API" });
     }
     const limit = Math.min(200, Math.max(10, Number(url.searchParams.get("limit") ?? 100) || 100));
+    if (!guardCreditRoute(req, res)) return;
     if (!client.connected) {
       return json(res, 503, {
         ok: false, status: "waiting-for-key", asOf: null, candles: [],
@@ -308,7 +354,7 @@ const server = createServer(async (req, res) => {
     const events = await mergedEventsFrom(snapshots);
     try {
       const svg = recapShareCardSvg(computeInsights(snapshots, events).digest, events);
-      res.writeHead(200, { "content-type": "image/svg+xml" });
+      res.writeHead(200, { "content-type": "image/svg+xml", ...SECURITY_HEADERS });
       return res.end(svg);
     } catch {
       return json(res, 404, { ok: false, status: "waiting-for-live-data" });
@@ -327,6 +373,7 @@ const server = createServer(async (req, res) => {
     for (const [pattern, build] of PROXY_ROUTES) {
       const m = url.pathname.match(pattern);
       if (m) {
+        if (!guardCreditRoute(req, res)) return;
         const result = await client.get(build(m));
         return json(res, result.ok ? 200 : result.status === "waiting-for-key" ? 503 : 502, result);
       }
@@ -339,7 +386,7 @@ const server = createServer(async (req, res) => {
   // on the server, and in the page. Exact-path whitelist only.
   if (url.pathname === "/lib/sharecard.mjs" || url.pathname === "/lib/ohlcv.mjs" || url.pathname === "/lib/live.mjs" || url.pathname === "/lib/cardlayout.mjs" || url.pathname === "/lib/cardmodal.mjs") {
     const body = await readFile(path.join(root, "..", "src", "lib", path.basename(url.pathname)));
-    res.writeHead(200, { "content-type": "text/javascript" });
+    res.writeHead(200, { "content-type": "text/javascript", ...SECURITY_HEADERS });
     return res.end(body);
   }
 
@@ -352,16 +399,27 @@ const server = createServer(async (req, res) => {
   }
   try {
     const body = await readFile(resolved);
-    const headers = { "content-type": MIME[path.extname(file)] ?? "application/octet-stream" };
+    const headers = { "content-type": MIME[path.extname(file)] ?? "application/octet-stream", ...SECURITY_HEADERS };
     res.writeHead(200, headers);
     res.end(body);
   } catch {
     if (path.extname(file) || file.startsWith(".")) return json(res, 404, { error: "not found" });
     // SPA fallback for extensionless routes only
     const body = await readFile(path.join(publicDir, "index.html"));
-    res.writeHead(200, { "content-type": "text/html" });
+    res.writeHead(200, { "content-type": "text/html", ...SECURITY_HEADERS });
     res.end(body);
   }
+}
+
+// Top-level error boundary: an unexpected throw (malformed request
+// target, corrupt snapshot shape) must answer 500, never crash the
+// process mid-judging. Message logged server-side; no stack to client.
+const server = createServer((req, res) => {
+  handleRequest(req, res).catch((err) => {
+    console.error(`Request failed: ${err?.message ?? err}`);
+    if (!res.headersSent) json(res, 500, { ok: false, status: "internal-error", error: "Something went wrong on the server. Try again shortly." });
+    else res.end();
+  });
 });
 
 server.listen(port, host, () => {
