@@ -11,7 +11,7 @@ shows them as a dated feed: what moved, from where to where, and how much.
 Each token also gets a page with its pools across DEXes and a health score
 for its liquidity, plus shareable cards people can post on X.
 
-**Live demo:** TBD · **Demo video:** TBD
+**Live demo:** https://poolhop-production.up.railway.app · **Demo video:** https://youtu.be/uxxHJU8zB9s
 
 **Status (10 Dec 2026):** live. The complimentary CoinGecko key was issued
 and verified the same day (plan "Other", 500 requests/minute, 500,000
