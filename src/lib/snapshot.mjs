@@ -24,6 +24,9 @@
 import { mkdir, writeFile, readdir, readFile, link, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { detectMigrations } from "./detector.mjs";
+import { countablePools } from "./suspicion.mjs";
+import { zombieLiquidity } from "./aggregates.mjs";
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
 
@@ -106,6 +109,11 @@ export async function readLatestSnapshot(dir) {
 // All snapshots, oldest first. Unreadable/invalid files are skipped rather
 // than crashing a panel — the append-only store should never contain any,
 // but a hand-edited file must not take the boards down.
+//
+// NOTE: this retains every parsed snapshot in memory (~250KB heap each at
+// ~290 pools). The long-running server must NOT use it once captures pass
+// a few hundred — that is exactly how the Railway deployment OOM-crashed
+// on 2026-12-20 (heap limit ~485MB). Server code uses readSnapshotHistory.
 export async function readAllSnapshots(dir) {
   const names = await listSnapshots(dir);
   const snapshots = [];
@@ -118,4 +126,108 @@ export async function readAllSnapshots(dir) {
     }
   }
   return snapshots.sort((a, b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt));
+}
+
+// Bounded-memory history for the server. Streams snapshot files one at a
+// time and retains only what the views actually need:
+// - the newest `windowSize` snapshots (series sparklines cap at 200
+//   points; digest/fragmentation/graduation/market/zombie boards read
+//   only the latest; the 24h DEX-share baseline sits inside the window
+//   at 15-minute captures),
+// - the single snapshot closest to 7 days before the latest (the d7
+//   DEX-share baseline), when it falls outside the window,
+// - migration events detected across ALL consecutive pairs (small
+//   records, capped at the newest `maxEvents`),
+// - totalCount + latest, so reported counts stay honest even though
+//   old snapshots are not retained.
+// Peak retained memory is therefore flat no matter how many captures
+// accumulate on the volume. Files are name-sorted (timestamp-prefixed),
+// which is capture order for this store.
+export const HISTORY_WINDOW_SNAPSHOTS = 200;
+export const HISTORY_MAX_EVENTS = 2000;
+
+export async function readSnapshotHistory(dir, {
+  windowSize = HISTORY_WINDOW_SNAPSHOTS,
+  maxEvents = HISTORY_MAX_EVENTS,
+} = {}) {
+  const names = await listSnapshots(dir);
+  // Latest valid snapshot first, so the 7-day baseline target is known
+  // before streaming. Scanning from the end usually reads one file.
+  let latest = null;
+  for (let i = names.length - 1; i >= 0 && !latest; i--) {
+    try {
+      const parsed = JSON.parse(await readFile(path.join(dir, names[i]), "utf8"));
+      if (validateSnapshot(parsed).ok) latest = parsed;
+    } catch { /* keep looking */ }
+  }
+  if (!latest) {
+    return { snapshots: [], window: [], totalCount: 0, latest: null, events: [], series: { reserve: [], zombie: [], dexShare: {} } };
+  }
+  const latestMs = Date.parse(latest.capturedAt);
+  const baselineTargetMs = latestMs - 7 * 24 * 3600e3;
+
+  const window = [];
+  const events = [];
+  // Sparkline series points (same maths as insights.snapshotSeries),
+  // accumulated while streaming so per-DEX history is not truncated to
+  // the retained window. Each array is capped at the last 200 points.
+  const series = { reserve: [], zombie: [], dexShare: {} };
+  const capSeries = (arr) => { if (arr.length > 400) arr.splice(0, arr.length - 200); };
+  let totalCount = 0;
+  let prev = null;
+  let first = null;
+  let baseline7 = null;
+  let baselineDistance = Infinity;
+  for (const name of names) {
+    let parsed;
+    try {
+      parsed = JSON.parse(await readFile(path.join(dir, name), "utf8"));
+    } catch {
+      continue; // skip unreadable snapshot file
+    }
+    if (!validateSnapshot(parsed).ok) continue;
+    totalCount += 1;
+    if (!first) first = parsed;
+    if (prev) events.push(...detectMigrations(prev, parsed));
+    prev = parsed;
+    const t = Date.parse(parsed.capturedAt);
+    if (t < latestMs && Math.abs(t - baselineTargetMs) < baselineDistance) {
+      baselineDistance = Math.abs(t - baselineTargetMs);
+      baseline7 = parsed;
+    }
+    window.push(parsed);
+    if (window.length > windowSize) window.shift();
+    const known = countablePools(parsed.pools ?? []);
+    const total = known.reduce((sum, p) => sum + p.reserveUsd, 0);
+    if (known.length) { series.reserve.push({ at: parsed.capturedAt, value: total }); capSeries(series.reserve); }
+    const z = zombieLiquidity([parsed]);
+    if (z.zombieShare != null) { series.zombie.push({ at: parsed.capturedAt, value: z.zombieShare }); capSeries(series.zombie); }
+    if (total > 0) {
+      const byDex = new Map();
+      for (const p of known) byDex.set(p.dex, (byDex.get(p.dex) ?? 0) + p.reserveUsd);
+      for (const [dex, value] of byDex) {
+        (series.dexShare[dex] ??= []).push({ at: parsed.capturedAt, value: value / total });
+        capSeries(series.dexShare[dex]);
+      }
+    }
+  }
+  if (totalCount === 1 && first) events.push(...detectMigrations(null, first));
+  events.sort((a, b) => Date.parse(b.detectedAt) - Date.parse(a.detectedAt));
+
+  const snapshots = baseline7 && !window.includes(baseline7)
+    ? [baseline7, ...window]
+    : window;
+  const cap = (arr) => arr.slice(-200);
+  return {
+    snapshots,
+    window,
+    totalCount,
+    latest: window[window.length - 1] ?? latest,
+    events: events.slice(0, maxEvents),
+    series: {
+      reserve: cap(series.reserve),
+      zombie: cap(series.zombie),
+      dexShare: Object.fromEntries(Object.entries(series.dexShare).map(([k, v]) => [k, cap(v)])),
+    },
+  };
 }

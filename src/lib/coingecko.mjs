@@ -87,7 +87,13 @@ export class CoinGeckoClient {
     // cacheMs 0 (capture client) entries are never fresh, so captures
     // and fast scans still always hit the API.
     if (this.cacheMs > 0) {
-      this.cache.set(pathname, { at: Date.now(), result });
+      const now = Date.now();
+      // Drop expired entries instead of retaining response bodies until
+      // count-based eviction eventually reaches them.
+      for (const [key, entry] of this.cache) {
+        if (now - entry.at >= this.cacheMs) this.cache.delete(key);
+      }
+      this.cache.set(pathname, { at: now, result });
       // Bounded cache: arbitrary token lookups must not grow memory forever.
       while (this.cache.size > this.maxCacheEntries) {
         this.cache.delete(this.cache.keys().next().value);

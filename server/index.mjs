@@ -9,8 +9,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CoinGeckoClient, ENDPOINTS } from "../src/lib/coingecko.mjs";
-import { readLatestSnapshot, readAllSnapshots, listSnapshots } from "../src/lib/snapshot.mjs";
-import { detectMigrations } from "../src/lib/detector.mjs";
+import { readLatestSnapshot, readSnapshotHistory, listSnapshots } from "../src/lib/snapshot.mjs";
 import { aggregateBoards } from "../src/lib/aggregates.mjs";
 import { computeInsights } from "../src/lib/insights.mjs";
 import { trailFromApi } from "../src/lib/transform.mjs";
@@ -101,11 +100,14 @@ function liveStatus() {
   };
 }
 
-// Snapshot cache keyed by file list + mtimes. Without it every 60s poll
-// re-read and re-parsed every capture (~200KB each, ~480 by freeze =
-// ~96MB of JSON per poll per visitor).
-let snapshotCache = { signature: null, snapshots: [] };
-async function loadSnapshots() {
+// Snapshot history cache keyed by file list + newest file stat.
+// readSnapshotHistory streams the capture files and retains only a
+// bounded window (newest 200 + 7-day baseline) plus detected events,
+// so retained memory stays flat as captures accumulate. Retaining every
+// parsed snapshot is what OOM-crashed the Railway deployment on
+// 2026-12-20 once the volume passed ~900 captures.
+let historyCache = { signature: null, history: null };
+async function loadHistory() {
   const names = await listSnapshots(snapshotDir).catch(() => []);
   // Snapshots are append-only and immutable once written, so the file
   // list plus the newest file's stat is a sound signature — stat-ing
@@ -113,25 +115,20 @@ async function loadSnapshots() {
   const latestName = names[names.length - 1];
   const s = latestName ? await stat(path.join(snapshotDir, latestName)).catch(() => null) : null;
   const signature = `${names.join("|")}:${s?.mtimeMs ?? 0}:${s?.size ?? 0}`;
-  if (signature !== snapshotCache.signature) {
-    snapshotCache = { signature, snapshots: await readAllSnapshots(snapshotDir).catch(() => []) };
+  if (signature !== historyCache.signature) {
+    const history = await readSnapshotHistory(snapshotDir).catch(() => null)
+      ?? { snapshots: [], window: [], totalCount: 0, latest: null, events: [], series: null };
+    historyCache = { signature, history };
   }
-  return snapshotCache.snapshots;
-}
-function eventsFrom(snapshots) {
-  const events = [];
-  for (let i = 1; i < snapshots.length; i++) events.push(...detectMigrations(snapshots[i - 1], snapshots[i]));
-  if (snapshots.length === 1) events.push(...detectMigrations(null, snapshots[0]));
-  events.sort((a, b) => Date.parse(b.detectedAt) - Date.parse(a.detectedAt));
-  return events;
+  return historyCache.history;
 }
 
 // Feed events = full-snapshot record + fast-scan events the full record
 // has not caught up with yet. Boards/digest maths still read snapshots
 // only; fast pools never enter those calculations.
-async function mergedEventsFrom(snapshots) {
+async function mergedEventsFrom(history) {
   await ensureFastState();
-  return mergeEvents(eventsFrom(snapshots), fastState.events);
+  return mergeEvents(history.events, fastState.events);
 }
 
 // Computed feed/boards views, cached by snapshot signature + fast-scan
@@ -143,12 +140,22 @@ async function mergedEventsFrom(snapshots) {
 // Cache-Control is added: the browser must refetch after an SSE update,
 // and the payload's own asOf label stays the freshness source of truth.
 const derivedCache = createPayloadCache();
-async function derivedViews(snapshots) {
+async function derivedViews(history) {
   await ensureFastState();
-  const key = `${snapshotCache.signature}|${fastState.lastScanAt ?? ""}|${fastState.events.length}`;
+  const key = `${historyCache.signature}|${fastState.lastScanAt ?? ""}|${fastState.events.length}`;
   return derivedCache.get(key, () => {
-    const events = mergeEvents(eventsFrom(snapshots), fastState.events);
-    return { snapshots, events, insights: computeInsights(snapshots, events), boards: null };
+    const events = mergeEvents(history.events, fastState.events);
+    const insights = computeInsights(history.snapshots, events);
+    // history.snapshots is a bounded window; the digest must still
+    // report the true number of captures on disk.
+    if (insights.digest) {
+      insights.digest.snapshotCount = history.totalCount;
+      insights.digest.baselineOnly = history.totalCount < 2;
+    }
+    // Series points were accumulated across every capture while
+    // streaming; the window-only recompute would truncate rare DEXes.
+    if (history.series) insights.series = history.series;
+    return { snapshots: history.snapshots, events, insights, boards: null };
   });
 }
 
@@ -203,12 +210,14 @@ async function handleRequest(req, res) {
   // Healthcheck for the host (Railway healthcheckPath). No secrets, no
   // market data: just liveness plus how many snapshots are on disk.
   if (url.pathname === "/healthz") {
-    const snapshots = await loadSnapshots();
-    const latest = snapshots[snapshots.length - 1] ?? null;
+    // Cheap liveness only: count files + read the newest capture.
+    // Never parse the whole history for a healthcheck.
+    const names = await listSnapshots(snapshotDir).catch(() => []);
+    const latest = await readLatestSnapshot(snapshotDir).catch(() => null);
     return json(res, 200, {
       ok: true,
       status: "ok",
-      snapshotCount: snapshots.length,
+      snapshotCount: names.length,
       latestSnapshotAt: latest?.capturedAt ?? null,
       keyConfigured: client.connected,
     });
@@ -244,18 +253,18 @@ async function handleRequest(req, res) {
   // Snapshot-derived views. These read only local, timestamped captures —
   // with no captures yet they report waiting, never sample data.
   if (url.pathname === "/api/feed" || url.pathname === "/api/boards") {
-    const snapshots = await loadSnapshots();
-    const derived = await derivedViews(snapshots);
+    const history = await loadHistory();
+    const derived = await derivedViews(history);
     const { events, insights } = derived;
-    const latest = snapshots[snapshots.length - 1] ?? null;
+    const latest = history.latest;
     if (url.pathname === "/api/feed") {
       return json(res, 200, {
         ok: Boolean(latest),
         status: latest ? "live" : "waiting-for-live-data",
         asOf: latest?.capturedAt ?? null,
         cohort: latest?.cohort ?? null,
-        snapshotCount: snapshots.length,
-        baselineOnly: snapshots.length < 2 && !events.length,
+        snapshotCount: history.totalCount,
+        baselineOnly: history.totalCount < 2 && !events.length,
         latestFastScanAt: fastState.lastScanAt,
         live: liveStatus(),
         events: events.slice(0, 100),
@@ -268,7 +277,7 @@ async function handleRequest(req, res) {
       ok: Boolean(latest),
       status: latest ? "live" : "waiting-for-live-data",
       asOf: latest?.capturedAt ?? null,
-      snapshotCount: snapshots.length,
+      snapshotCount: history.totalCount,
       ...derived.boards,
       insights,
       attribution: "Data: CoinGecko API",
@@ -350,10 +359,10 @@ async function handleRequest(req, res) {
   // OG image: dated recap card as SVG from real snapshots. 404 until the
   // first capture exists — never a placeholder card.
   if (url.pathname === "/og.svg") {
-    const snapshots = await loadSnapshots();
-    const events = await mergedEventsFrom(snapshots);
+    const history = await loadHistory();
+    const events = await mergedEventsFrom(history);
     try {
-      const svg = recapShareCardSvg(computeInsights(snapshots, events).digest, events);
+      const svg = recapShareCardSvg(computeInsights(history.snapshots, events).digest, events);
       res.writeHead(200, { "content-type": "image/svg+xml", ...SECURITY_HEADERS });
       return res.end(svg);
     } catch {
@@ -496,9 +505,9 @@ function startCaptureScheduler() {
     const baseline = await readLatestSnapshot(snapshotDir).catch(() => null);
     const { pools, apiCalls } = await fetchFastScan(captureClient);
     const scannedAt = new Date().toISOString();
-    const snapshots = await loadSnapshots();
+    const history = await loadHistory();
     const knownMoveKeys = new Set([
-      ...eventsFrom(snapshots).map(moveKey),
+      ...history.events.map(moveKey),
       ...fastState.events.map(moveKey),
     ]);
     const fresh = detectFastEvents({

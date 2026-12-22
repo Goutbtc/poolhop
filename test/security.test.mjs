@@ -117,7 +117,7 @@ test("server wires headers, credit guard, feed cache and error boundary", async 
   const server = await readFile(new URL("../server/index.mjs", import.meta.url), "utf8");
   assert.match(server, /\.\.\.SECURITY_HEADERS/);
   assert.ok((server.match(/guardCreditRoute\(req, res\)/g) ?? []).length >= 3); // trail, ohlcv, proxy
-  assert.match(server, /derivedViews\(snapshots\)/);
+  assert.match(server, /derivedViews\(history\)/);
   assert.match(server, /handleRequest\(req, res\)\.catch/);
   assert.match(server, /status: "internal-error"/);
   assert.doesNotMatch(server, /err\.stack/); // no stack traces to clients
